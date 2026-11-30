@@ -1852,17 +1852,25 @@ def picture(ar, fill_rgba, contours=None, sharp=False, barbs=None, centers=None)
                 else:
                     t.set_fontweight("bold")
                     t.set_path_effects([pe.withStroke(linewidth=2.6, foreground="white")])
+    import matplotlib.patheffects as pe
     if barbs is not None:
-        bu, bv, step, color = barbs
+        bu, bv, step, color, *bold = barbs
         o = step // 2
         bu, bv = bu[o::step, o::step], bv[o::step, o::step]
         bx, by = np.meshgrid(xs[o::step], ys[o::step])
         ok = np.isfinite(bu) & np.isfinite(bv)
         if ok.any():
             # Barbs point into the wind: the staff runs toward where the wind comes from.
-            ax.barbs(bx[ok], by[ok], bu[ok], bv[ok], length=6.2, linewidth=0.75, color=color,
-                     sizes={"emptybarb": 0.12, "spacing": 0.14, "height": 0.38, "width": 0.25})
-    import matplotlib.patheffects as pe
+            if bold and bold[0]:
+                # Jet stream maps: bigger, thicker barbs with a thin white edge so they
+                # stand out over the dark purples and blues of a strong jet (and stay
+                # readable in dark mode and when the map is shrunk to fit a phone or iPad).
+                ax.barbs(bx[ok], by[ok], bu[ok], bv[ok], length=7.0, linewidth=1.05, color=color,
+                         sizes={"emptybarb": 0.14, "spacing": 0.15, "height": 0.4, "width": 0.25},
+                         path_effects=[pe.withStroke(linewidth=2.4, foreground="white")])
+            else:
+                ax.barbs(bx[ok], by[ok], bu[ok], bv[ok], length=6.2, linewidth=0.75, color=color,
+                         sizes={"emptybarb": 0.12, "spacing": 0.14, "height": 0.38, "width": 0.25})
     halo = [pe.withStroke(linewidth=2.5, foreground="white")]
     for x, y, letter, value, color in centers or []:
         ax.text(x, y, letter, color=color, fontsize=22, fontweight="bold", ha="center", va="center", path_effects=halo)
@@ -1963,7 +1971,7 @@ def shear_pic(ar, u, v, legend):
     return picture(ar, colorize(np.hypot(u, v), legend), barbs=(u, v, BARB_GAP, "#111827"))
 
 
-JET_BARB_GAP = 72  # jet maps: fewer barbs so the wind colors and height lines read
+JET_BARB_GAP = 60  # jet maps: a bit more spread out than other maps so the wind colors and height lines read
 
 
 def jet_map(ar, u, v, legend, z=None, zlevels=None, n=3):
@@ -1974,7 +1982,7 @@ def jet_map(ar, u, v, legend, z=None, zlevels=None, n=3):
     speed = np.hypot(u, v)
     if n > 3:
         speed = smooth(speed, 2)
-    return picture(ar, colorize(speed, legend), lines, barbs=(u, v, JET_BARB_GAP, "#334155"))
+    return picture(ar, colorize(speed, legend), lines, barbs=(u, v, JET_BARB_GAP, "#0f172a", True))
 
 
 def jet_pic(ar, u, v, legend, z=None, zlevels=None):
@@ -2005,12 +2013,15 @@ def draw_hrrr_upper(ar, f):
     return out
 
 
+H500_BARB_GAP = 72  # 500 mb map keeps its thin, spread-out barbs
+
+
 def h500w_pic(ar, f, n=3):
     """500 mb heights with wind speed shading and barbs (kt), drawn like Pivotal Weather's
     500 mb map: its colors, a height line every 3 dam (labeled), thin gray barbs."""
     speed = f["w500"] if n <= 3 else smooth(f["w500"], 2)
     z = [(smooth(f["z500"], n), np.arange(480, 612, 3), "#111827", 0.8, True, False)]
-    return picture(ar, colorize(speed, "wind500"), z, barbs=(*f["b500"], JET_BARB_GAP, "#374151"))
+    return picture(ar, colorize(speed, "wind500"), z, barbs=(*f["b500"], H500_BARB_GAP, "#374151"))
 
 
 def draw_upper(ar, f):
