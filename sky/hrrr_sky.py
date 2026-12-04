@@ -472,7 +472,7 @@ def main():
     ap.add_argument("--run", help="use this run (YYYYMMDDHH) instead of the newest, for checks")
     ap.add_argument("--max-events", type=int, default=2 * DAYS)
     ap.add_argument("--first", action="store_true", help="only the first sunset and the first sunrise (for replays)")
-    ap.add_argument("--all-gfs", action="store_true", help="rebuild the GFS days even when the GFS run is not new")
+    ap.add_argument("--all-gfs", action="store_true", help="(kept for old commands; every run now rebuilds the GFS days)")
     ap.add_argument("--out", help="also save the files in this folder (for local checks)")
     a = ap.parse_args()
     t0 = time.time()
@@ -488,9 +488,9 @@ def main():
     if not runs:
         raise SystemExit("no complete HRRR or GFS run found")
     events = plan(now, runs)
-    # GFS changes every 6 hours: redo its days only in the first hour or so after a new run.
-    if not a.all_gfs and not a.run:
-        events = [e for e in events if e[2].model != "GFS" or (now - e[2].posted).total_seconds() < 75 * 60]
+    # Every run rebuilds every day, GFS days included. GitHub starts this scheduled job far less
+    # often than hourly (about once a day in Dec 2026), so skipping the GFS days unless a new GFS
+    # run had just landed left days with no score at all (a day-2 sunset beyond a short HRRR run).
     if a.first:
         events = [next(e for e in events if e[0] == k) for k in ("sunset", "sunrise") if any(e[0] == k for e in events)]
     events = events[: a.max_events]
