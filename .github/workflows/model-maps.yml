@@ -49,10 +49,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
           cache: pip
@@ -71,7 +71,7 @@ jobs:
         env:
           MODELS: ${{ matrix.models }}
         run: python render_models.py --out out --models "$MODELS" --hours 1,12,24,48
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: ${{ inputs.test_only }}
         with:
           name: model-test-${{ strategy.job-index }}
