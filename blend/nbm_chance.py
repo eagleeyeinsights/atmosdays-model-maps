@@ -137,8 +137,17 @@ def decode(msg, want_latlon=False):
 
 
 def fetch_hour(run, fhr):
+    """One forecast hour's chance fields. NOAA sometimes leaves a single hour of
+    a finished run missing (or still uploading); skip it instead of failing the
+    whole run. build() still refuses a run with too many gaps."""
     url = file_url(run, fhr)
-    rng = ranges(get(url + ".idx").decode(), fhr)
+    try:
+        rng = ranges(get(url + ".idx").decode(), fhr)
+    except urllib.error.HTTPError as e:
+        if e.code not in (403, 404):
+            raise
+        print(f"warning: f{fhr:03d} of {run:%Y-%m-%d %H}Z not on NOAA's server yet ({e.code}); left blank")
+        return fhr, {}
     msgs = {}
     for span, (a, b) in rng.items():
         msgs[span] = get(url, headers={"Range": f"bytes={a}-{'' if b is None else b}"})

@@ -75,10 +75,10 @@ jobs:
       matrix:
         computer: [1, 2, 3, 4, 5, 6]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
       - name: Check the well index code
@@ -95,7 +95,7 @@ jobs:
       - name: Test build (Anderson, Karnes, Loving, Reeves, Zavala; nothing uploaded)
         if: ${{ inputs.test_only }}
         run: python wells/rrc_wells.py --out out --counties 001,255,301,389,507 --computer ${{ matrix.computer }}/6
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: ${{ inputs.test_only && hashFiles('out/**') != '' }}
         with:
           name: wells-test-computer-${{ matrix.computer }}
