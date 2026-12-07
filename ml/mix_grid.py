@@ -35,8 +35,8 @@ GRID = {"west": -126.0, "south": 21.5, "step": 0.1, "nx": 600, "ny": 290,
 CREDIT = "Contains ECMWF AIFS data, © ECMWF, CC BY 4.0. NOAA GFS and NBM."
 NOTE = ("AtmosDays AI: our own forecast, mixed from NOAA's GFS (corrected by our model), ECMWF's AI model "
         "and NOAA's National Blend by trees that learned from 2024-2026 forecasts at 406 airports. "
-        "Temperature, dew point and wind only for now; for rain, storms and the upper air pick another model. "
-        "Contains ECMWF AIFS data, © ECMWF, CC BY 4.0.")
+        "Temperature, dew point and wind only for now; for rain, storms and the upper air pick another model.")
+# (The ECMWF credit goes with the model's "credit"; the website and app show it under the maps.)
 MAPS = ["temp", "feels", "dew", "wind"]
 NEEDS = {"temp": ["t_f"], "dew": ["td_f"], "wind": ["ws_mph"], "feels": ["t_f", "td_f", "ws_mph"]}
 
@@ -118,11 +118,30 @@ def nbm_inputs(run, h, pa):
     return {"t": t * 1.8 + 32, "td": np.minimum(td, t) * 1.8 + 32, "ws": g["ws"] * 2.23694}
 
 
+def site_locks_it():
+    """True once the website refuses AtmosDays AI pictures without Weather+ (403), so the maps
+    never go up on a website version that would show them to everyone."""
+    import urllib.error
+    import urllib.request
+    from render_models import UA, site
+    req = urllib.request.Request(f"{site()}/weather/models/img/atmosai/2000010100/temp/000.webp", headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=30):
+            return False
+    except urllib.error.HTTPError as e:
+        return e.code == 403
+    except Exception:  # noqa: BLE001  can't tell: stay off
+        return False
+
+
 def latest(now):
     """Newest 00Z/12Z run that the GFS, AIFS and NBM all have out to 7 days."""
     from render_models import ec_exists, ec_url, exists, gfs_url, nbm_url
     if not load_models():
         print("atmosai: the mix isn't trained yet (no model files); skipping")
+        return None
+    if os.environ.get("MODELS_UPLOAD_KEY") and not site_locks_it():
+        print("atmosai: the website doesn't lock AtmosDays AI to Weather+ yet (needs its update); skipping")
         return None
     t = now.replace(minute=0, second=0, microsecond=0)
     t -= dt.timedelta(hours=t.hour % 12)
