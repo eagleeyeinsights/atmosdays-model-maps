@@ -154,7 +154,7 @@ def train_target(X, Y, years, mon, j, log):
     diff = np.max(np.abs(predict_exported(trees, X[chk]) - final.predict(X[chk])))
     if diff > 1e-3:
         raise SystemExit(f"{name}: exported trees disagree with LightGBM by {diff}")
-    return trees, rep, typical, int(allrows.sum())
+    return trees, rep, typical, int(allrows.sum()), final.model_to_string()
 
 
 def main(data_dir, out_path, log=print):
@@ -167,8 +167,9 @@ def main(data_dir, out_path, log=print):
              "features": FEATURES, "targets": {}, "report": {"testYears": sorted(TEST_YEARS), "years": [int(years.min()), int(years.max())]},
              "typicalMiss": {}}
     total = 0
+    native = {}
     for j, name in enumerate(TARGETS):
-        trees, rep, typical, n = train_target(X, Y, years, mon, j, log)
+        trees, rep, typical, n, native[name] = train_target(X, Y, years, mon, j, log)
         model["targets"][name] = {"trees": trees}
         model["report"][name] = rep
         model["typicalMiss"][name] = typical
@@ -178,5 +179,8 @@ def main(data_dir, out_path, log=print):
         json.dump(model, f, separators=(",", ":"))
     with open(os.path.splitext(out_path)[0] + "-report.json", "w") as f:
         json.dump({k: model[k] for k in ("version", "kind", "trained", "report", "typicalMiss")}, f, indent=1)
+    # The same trees in LightGBM's own format, for the map job (fast on a whole grid).
+    with open(os.path.splitext(out_path)[0] + ".native.json", "w") as f:
+        json.dump({"features": FEATURES, "targets": native}, f)
     log(f"saved {out_path} ({os.path.getsize(out_path) / 1e6:.1f} MB)")
     return model

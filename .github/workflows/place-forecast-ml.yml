@@ -65,10 +65,36 @@ jobs:
         run: |
           mkdir -p model
           python -m ml.run train --data data --out model/local-v1.json --upload
-      - name: Live scoreboard (save today's GFS, AI-corrected and ECMWF AI forecasts; score past days)
+      # The AtmosDays AI mix (ml/mix.py) learns once every month of past forecasts is in
+      # (the "collect past forecasts" job), then again each Sunday as the GFS correction
+      # it builds on keeps learning. The trained files go to the release encrypted with
+      # the upload key, so only the map job (which has the key) can read them.
+      - name: AtmosDays AI mix (train when due)
         env:
           MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
           MODELS_SITE: ${{ vars.MODELS_SITE }}
         run: |
-          python -m ml.run live --data data --model model/local-v1.json --release ml-data --upload
+          if [ -f data/mix-v1.json.enc ] && [ -n "$MODELS_UPLOAD_KEY" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:MODELS_UPLOAD_KEY -in data/mix-v1.json.enc -out model/mix-v1.json || rm -f model/mix-v1.json
+          fi
+          if [ ! -f model/mix-v1.json ] || [ "$(date -u +%u)" = "7" ]; then
+            python -m ml.run mixtrain --data data --model model/local-v1.json --out model/mix-v1.json
+          fi
+      - name: Live scoreboard (save today's GFS, AI-corrected, ECMWF AI, NBM and mix forecasts; score past days)
+        env:
+          MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
+          MODELS_SITE: ${{ vars.MODELS_SITE }}
+        run: |
+          python -m ml.run live --data data --model model/local-v1.json --mix model/mix-v1.json --release ml-data --upload
           gh release upload ml-data model/local-v1-report.json --clobber -R "$GITHUB_REPOSITORY"
+      - name: Keep the trained files for the map job (encrypted)
+        env:
+          MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
+        run: |
+          [ -n "$MODELS_UPLOAD_KEY" ] || exit 0
+          for f in local-v1.native.json mix-v1.json mix-v1.native.json; do
+            [ -f "model/$f" ] || continue
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:MODELS_UPLOAD_KEY -in "model/$f" -out "model/$f.enc"
+            gh release upload ml-data "model/$f.enc" --clobber -R "$GITHUB_REPOSITORY"
+          done
+          [ -f model/mix-v1-report.json ] && gh release upload ml-data model/mix-v1-report.json --clobber -R "$GITHUB_REPOSITORY" || true

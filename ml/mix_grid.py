@@ -1,0 +1,272 @@
+"""AtmosDays AI on a map: the mix (ml/mix.py) worked out for the whole lower 48.
+
+For each 00Z and 12Z run, once the GFS, ECMWF's AI model (AIFS) and NOAA's blend
+(NBM) all have that run out to 7 days, every 6 hours from 6 to 168 hours ahead:
+
+  1. read 2 m temperature, dew point and 10 m wind from each (byte ranges only) onto
+     the same 0.1 degree grid the website reads spots from (600 x 290 cells);
+  2. correct the GFS with the place-learning trees, then mix the three with the mix
+     trees (LightGBM's own format: about a second per hour for the whole grid);
+  3. draw temperature, feels like, dew point and wind maps, and save every cell's
+     numbers (one byte each) so the website's forecast for any spot matches the maps.
+
+A field goes on the maps only if the mix at least tied NOAA's blend on the held-back
+days (`passes` in the mix model). The trained files come from the place-forecast job,
+encrypted with the upload key; without them this model is skipped.
+
+Uses ECMWF AIFS open data: anything that shows these maps or numbers carries
+"Contains ECMWF AIFS data, © ECMWF, CC BY 4.0".
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import os
+
+import numpy as np
+
+MODEL_DIR = os.environ.get("AI_MIX_MODELS", "ml-models")
+HOURS = list(range(6, 169, 6))
+# The website reads one spot's numbers with one small read: [cell][field][hour], one byte each.
+GRID = {"west": -126.0, "south": 21.5, "step": 0.1, "nx": 600, "ny": 290,
+        "fields": ["t", "td", "ws"], "offsets": {"t": 80, "td": 80, "ws": 0}, "missing": 255,
+        "units": {"t": "F", "td": "F", "ws": "mph"}}
+CREDIT = "Contains ECMWF AIFS data, © ECMWF, CC BY 4.0. NOAA GFS and NBM."
+NOTE = ("AtmosDays AI: our own forecast, mixed from NOAA's GFS (corrected by our model), ECMWF's AI model "
+        "and NOAA's National Blend by trees that learned from 2024-2026 forecasts at 406 airports. "
+        "Temperature, dew point and wind only for now; for rain, storms and the upper air pick another model. "
+        "Contains ECMWF AIFS data, © ECMWF, CC BY 4.0.")
+MAPS = ["temp", "feels", "dew", "wind"]
+NEEDS = {"temp": ["t_f"], "dew": ["td_f"], "wind": ["ws_mph"], "feels": ["t_f", "td_f", "ws_mph"]}
+
+_models = {}
+
+
+def load_models():
+    """(place-learning native trees, mix native trees, passes) or None when not trained yet."""
+    if "m" not in _models:
+        _models["m"] = None
+        try:
+            import lightgbm as lgb
+            with open(os.path.join(MODEL_DIR, "local-v1.native.json")) as f:
+                loc = json.load(f)
+            with open(os.path.join(MODEL_DIR, "mix-v1.native.json")) as f:
+                mix = json.load(f)
+            boost = lambda d: {k: lgb.Booster(model_str=v) for k, v in d["targets"].items()}  # noqa: E731
+            _models["m"] = (loc["features"], boost(loc), mix["features"], boost(mix), mix.get("passes") or {},
+                            mix.get("trainedThrough"))
+        except FileNotFoundError:
+            pass
+    return _models["m"]
+
+
+def shown_maps():
+    m = load_models()
+    if not m:
+        return []
+    passes = m[4]
+    return [k for k in MAPS if all(passes.get(t) for t in NEEDS[k])]
+
+
+def grid_area():
+    from render_models import PointArea
+    return PointArea(GRID)
+
+
+# ---- inputs -----------------------------------------------------------------------
+
+def gfs_inputs(run, h, pa):
+    """GFS °F, dew °F, mph and model terrain (m) on the grid."""
+    from render_models import decode, get, gfs_url, idx_spans, ranges_get
+    want = {"t": ("TMP", "2 m above ground"), "td": ("DPT", "2 m above ground"), "u": ("UGRD", "10 m above ground"),
+            "v": ("VGRD", "10 m above ground"), "zs": ("HGT", "surface")}
+    tests = {k: (lambda var, lvl: lambda v, l, f, r: v == var and l == lvl)(*vl) for k, vl in want.items()}
+    url = gfs_url(run, h)
+    raw = ranges_get(url, dict(idx_spans(get(url + ".idx").decode(), tests)))
+    g = {k: decode(v).sample(pa) for k, v in raw.items()}
+    t, td = g["t"] - 273.15, g["td"] - 273.15
+    return {"t": t * 1.8 + 32, "td": np.minimum(td, t) * 1.8 + 32, "ws": np.hypot(g["u"], g["v"]) * 2.23694, "zs": g.get("zs")}
+
+
+def aifs_inputs(run, h, pa):
+    from render_models import decode, ec_get, ec_url, ranges_get
+    path = ec_url(run, h, "aifs-single")
+    idx = [json.loads(x) for x in ec_get(path + ".index").decode().splitlines() if x.strip()]
+    names = {"2t": "t", "2d": "td", "10u": "u", "10v": "v"}
+    spans = {}
+    for r in idx:
+        k = names.get(r["param"])
+        if k and k not in spans and r.get("levtype") == "sfc":
+            spans[k] = (r["_offset"], r["_offset"] + r["_length"] - 1)
+    raw = ranges_get(path + ".grib2", spans, fetch=ec_get)
+    g = {k: decode(v).sample(pa) for k, v in raw.items()}
+    t, td = g["t"] - 273.15, g["td"] - 273.15
+    return {"t": t * 1.8 + 32, "td": np.minimum(td, t) * 1.8 + 32, "ws": np.hypot(g["u"], g["v"]) * 2.23694}
+
+
+def nbm_inputs(run, h, pa):
+    from render_models import decode, get, idx_spans, nbm_url, ranges_get
+    now = f"{h} hour fcst"
+    want = {"t": lambda v, lv, f, r: v == "TMP" and lv == "2 m above ground" and f == now and r == "",
+            "td": lambda v, lv, f, r: v == "DPT" and lv == "2 m above ground" and f == now and r == "",
+            "ws": lambda v, lv, f, r: v == "WIND" and lv == "10 m above ground" and f == now and r == ""}
+    url = nbm_url(run, h)
+    raw = ranges_get(url, dict(idx_spans(get(url + ".idx").decode(), want)))
+    g = {k: decode(v).sample(pa) for k, v in raw.items()}
+    t, td = g["t"] - 273.15, g["td"] - 273.15
+    return {"t": t * 1.8 + 32, "td": np.minimum(td, t) * 1.8 + 32, "ws": g["ws"] * 2.23694}
+
+
+def latest(now):
+    """Newest 00Z/12Z run that the GFS, AIFS and NBM all have out to 7 days."""
+    from render_models import ec_exists, ec_url, exists, gfs_url, nbm_url
+    if not load_models():
+        print("atmosai: the mix isn't trained yet (no model files); skipping")
+        return None
+    t = now.replace(minute=0, second=0, microsecond=0)
+    t -= dt.timedelta(hours=t.hour % 12)
+    for _ in range(3):
+        run = t.strftime("%Y%m%d%H")
+        if (exists(gfs_url(run, HOURS[-1]) + ".idx") and exists(nbm_url(run, HOURS[-1]) + ".idx")
+                and ec_exists(ec_url(run, HOURS[-1], "aifs-single") + ".index")):
+            return run
+        t -= dt.timedelta(hours=12)
+    return None
+
+
+# ---- the mix on the grid -----------------------------------------------------------
+
+SMOOTH_CELLS = 1.5  # trees step at lat/lon split points; soften the corrections (not the inputs) over ~15 km
+
+
+def smooth(corr, ny, nx):
+    """Blur a correction field a little, ignoring blank cells."""
+    from scipy.ndimage import gaussian_filter
+    c = corr.reshape(ny, nx)
+    ok = np.isfinite(c)
+    num = gaussian_filter(np.where(ok, c, 0.0), SMOOTH_CELLS, mode="nearest")
+    den = gaussian_filter(ok.astype(float), SMOOTH_CELLS, mode="nearest")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = np.where(den > 0.05, num / den, np.nan)
+    return np.where(ok, out, np.nan).ravel()
+
+def mixed(run, h, log=print):
+    """{"t", "td", "ws"} arrays (ny, nx) of the AtmosDays AI forecast for one hour."""
+    from ml.mix import features, gfs_usable, without
+    lf, lb, mf, mb, _, _ = load_models()
+    pa = grid_area()
+    ny, nx = len(pa.lats), len(pa.lons)
+    lat, lon = np.meshgrid(pa.lats, pa.lons, indexing="ij")
+    lat, lon = lat.ravel(), lon.ravel()
+    n = lat.size
+    nan = {k: np.full(n, np.nan) for k in ("t", "td", "ws")}
+    init = int(dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc).timestamp() // 3600)
+    lead = np.full(n, float(h))
+    inits = np.full(n, init)
+
+    def safe(fn, name):
+        try:
+            return {k: v.ravel() if v is not None else None for k, v in fn(run, h, pa).items()}
+        except Exception as e:  # noqa: BLE001  a missing input: the mix learned to work without one
+            log(f"  atmosai {run} +{h}h: {name} missing ({e!r})")
+            return None
+
+    gfs, aifs, nbm = safe(gfs_inputs, "GFS"), safe(aifs_inputs, "AIFS"), safe(nbm_inputs, "NBM")
+    ai = dict(nan)
+    if gfs:
+        # The place-learning correction (same columns as ml/data.FEATURES).
+        when = dt.datetime.fromtimestamp((init + h) * 3600, dt.timezone.utc)
+        doy = when.timetuple().tm_yday
+        cols = {"src": np.ones(n), "lead": lead, "solar_hour": (when.hour + lon / 15) % 24,
+                "doy_sin": np.full(n, math.sin(2 * math.pi * doy / 365.25)), "doy_cos": np.full(n, math.cos(2 * math.pi * doy / 365.25)),
+                "lat": lat, "lon": lon, "zs_m": gfs["zs"] if gfs.get("zs") is not None else np.full(n, np.nan),
+                "t_f": gfs["t"], "td_f": gfs["td"], "ws_mph": gfs["ws"]}
+        Xg = np.column_stack([cols[k] for k in lf])
+        fix = lambda name: smooth(lb[name].predict(Xg), ny, nx)  # noqa: E731
+        ai = {"t": gfs["t"] + fix("t_f"), "td": gfs["td"] + fix("td_f"), "ws": np.maximum(gfs["ws"] + fix("ws_mph"), 0)}
+        ai["td"] = np.minimum(ai["td"], ai["t"])
+    X = features(lead, inits, lat, lon, gfs or nan, ai, aifs or nan, nbm or nan)
+    if not gfs_usable(dt.date(int(run[:4]), int(run[4:6]), int(run[6:8]))):
+        X = without(X, "ai")  # GFS upgraded: its correction is relearning
+    from ml.mix import F
+    out = {}
+    for v, name in (("t", "t_f"), ("td", "td_f"), ("ws", "ws_mph")):
+        out[v] = X[:, F[f"base_{v}"]] + smooth(mb[name].predict(X), ny, nx)
+    out["td"] = np.minimum(out["td"], out["t"])
+    out["ws"] = np.maximum(out["ws"], 0)
+    # Outside NBM's lower 48 grid with nothing else either: blank.
+    none = X[:, F["n_src"]] == 0
+    for v in out:
+        out[v][none] = np.nan
+    return {k: v.reshape(ny, nx) for k, v in out.items()}
+
+
+def feels_like(t, td, ws):
+    """NWS heat index from 80 °F, NWS wind chill at 50 °F and below with 3 mph or more (same as the website)."""
+    tc, dc = (t - 32) / 1.8, (np.minimum(td, t) - 32) / 1.8
+    e = lambda x: np.exp(17.625 * x / (243.04 + x))  # noqa: E731
+    rh = np.clip(100 * e(dc) / e(tc), 1, 100)
+    hi = 0.5 * (t + 61 + (t - 68) * 1.2 + rh * 0.094)
+    full = (-42.379 + 2.04901523 * t + 10.14333127 * rh - 0.22475541 * t * rh - 0.00683783 * t * t - 0.05481717 * rh * rh
+            + 0.00122874 * t * t * rh + 0.00085282 * t * rh * rh - 0.00000199 * t * t * rh * rh)
+    hi = np.where((hi + t) / 2 >= 80, full, hi)
+    wc = 35.74 + 0.6215 * t - 35.75 * ws ** 0.16 + 0.4275 * t * ws ** 0.16
+    out = t.copy()
+    out = np.where(t >= 80, np.maximum(hi, t), out)
+    out = np.where((t <= 50) & (ws >= 3), np.minimum(wc, t), out)
+    return out
+
+
+def to_pixels(grid, ar):
+    """Grid values (south to north, 0.1 degree) at a map area's pixels."""
+    from scipy.ndimage import map_coordinates
+    rows = (ar.lats - GRID["south"]) / GRID["step"]
+    cols = (ar.lons - GRID["west"]) / GRID["step"]
+    rr, cc = np.meshgrid(rows, cols, indexing="ij")
+    v = map_coordinates(np.nan_to_num(grid, nan=0), [rr, cc], order=1, mode="nearest")
+    bad = map_coordinates(np.isnan(grid).astype(np.float32), [rr, cc], order=1, mode="nearest") > 0.5
+    bad |= (rr < 0) | (cc < 0) | (rr > GRID["ny"] - 1) | (cc > GRID["nx"] - 1)
+    v[bad] = np.nan
+    return v
+
+
+def fields(run, h):
+    g = mixed(run, h)
+    return {**g, "pts": g}
+
+
+def draw(f, h):
+    from render_models import area, colorize, fill, picture, temp_pic
+    ar = area("conus")
+    t, td, ws = (to_pixels(f[k], ar) for k in ("t", "td", "ws"))
+    out = {"temp": temp_pic(ar, t), "dew": picture(ar, fill(td, "dew")), "wind": picture(ar, colorize(ws, "wind")),
+           "feels": temp_pic(ar, feels_like(t, td, ws))}
+    keep = set(shown_maps())
+    return {k: v for k, v in out.items() if k in keep}
+
+
+def points_bytes(by_hour, hours=HOURS):
+    """[cell][field][hour], one byte each: °F + 80 for temperature and dew point, mph for wind; 255 = none."""
+    ny, nx, nf, nh = GRID["ny"], GRID["nx"], len(GRID["fields"]), len(hours)
+    out = np.full((ny, nx, nf, nh), GRID["missing"], dtype=np.uint8)
+    for hi, h in enumerate(hours):
+        p = by_hour.get(h)
+        if not p:
+            continue
+        for fi, name in enumerate(GRID["fields"]):
+            q = np.rint(np.nan_to_num(p[name] + GRID["offsets"][name], nan=-1))
+            q = np.where((q < 0) | (q > 254), -1, q)
+            out[:, :, fi, hi] = np.where(q < 0, GRID["missing"], q).astype(np.uint8)
+    return out.tobytes()
+
+
+def read_point(data, lat, lon, hours=HOURS):
+    """One spot's numbers back from points_bytes (the website does the same read)."""
+    r = int(round((lat - GRID["south"]) / GRID["step"]))
+    c = int(round((lon - GRID["west"]) / GRID["step"]))
+    nf, nh = len(GRID["fields"]), len(hours)
+    off = (r * GRID["nx"] + c) * nf * nh
+    cell = np.frombuffer(data[off:off + nf * nh], dtype=np.uint8).reshape(nf, nh)
+    return {name: [None if b == GRID["missing"] else int(b) - GRID["offsets"][name] for b in cell[fi]]
+            for fi, name in enumerate(GRID["fields"])}
