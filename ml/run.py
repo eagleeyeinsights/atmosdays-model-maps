@@ -8,6 +8,11 @@
   python -m ml.run train --data DIR --out FILE [--upload]
       Trains, tests on held-back years and writes the model + report. With
       --upload, sends both to the website (MODELS_UPLOAD_KEY).
+  python -m ml.run mixbuild --data DIR [--max-minutes N] [--release TAG]
+      Collects the AtmosDays AI mix rows (GFS, ECMWF AIFS and NBM at the stations,
+      see ml/mix.py), one month file at a time, oldest first.
+  python -m ml.run mixtrain --data DIR --model FILE --out FILE [--partial]
+      Trains the mix (needs the place-learning model FILE for its GFS correction).
 """
 from __future__ import annotations
 
@@ -110,18 +115,28 @@ def train(a):
 
 
 def live(a):
-    """Save today's raw GFS, AI-corrected GFS and ECMWF AIFS at the stations; score what's measured."""
+    """Save today's forecasts at the stations (raw GFS, AI-corrected GFS, ECMWF AIFS, NBM and,
+    once trained, the AtmosDays AI mix); score what's measured."""
     import json
-    from ml.live import add_day, scoreboard
+    from ml.live import add_day, fill_saved, scoreboard
     today = dt.date.today()
     stations = load_stations(os.path.join(a.data, "stations.json"), today)
-    model = None
+    model = mix_model = None
     if os.path.exists(a.model):
         with open(a.model) as f:
             model = json.load(f)
+    if a.mix and os.path.exists(a.mix):
+        with open(a.mix) as f:
+            mix_model = json.load(f)
     log = lambda m: print(m, flush=True)  # noqa: E731
     try:
-        path = add_day(a.data, today, stations, model, log)
+        for p in fill_saved(a.data, stations, mix_model, log):
+            if a.release:
+                upload_release(a.release, p)
+    except Exception as e:  # noqa: BLE001  never stops today's save
+        log(f"filling saved days failed: {e!r}")
+    try:
+        path = add_day(a.data, today, stations, model, log, mix_model)
         if path and a.release:
             upload_release(a.release, path)
     except Exception as e:  # noqa: BLE001  a bad day must not stop the scoring
@@ -136,6 +151,8 @@ def live(a):
         with open(report) as f:
             rep = json.load(f)
         rep["live"] = sb
+        if mix_model:
+            rep["mix"] = {k: mix_model.get(k) for k in ("trained", "trainedThrough", "report", "credit")}
         with open(report, "w") as f:
             json.dump(rep, f, indent=1)
         if a.upload and len(os.environ.get("MODELS_UPLOAD_KEY", "")) >= 24:
@@ -143,6 +160,66 @@ def live(a):
             with open(report, "rb") as f:
                 send("PUT", "/weather/models/upload/ml/local-v1-report.json", f.read(), "application/json")
             log("uploaded the report with the live scoreboard")
+
+
+def obs_loader(data, stations, today, release, log):
+    """{station: {unix hour: values}} for a year, cached as obs-YEAR.npz (shared with the scoreboard)."""
+    import numpy as np
+    from ml.live import load_obs
+
+    def get_year(year):
+        flat, rebuilt = load_obs(data, year, stations, today, log)
+        if rebuilt and release:
+            upload_release(release, rebuilt)
+        out = {}
+        for (i, h), v in flat.items():
+            out.setdefault(i, {})[h] = tuple(None if not np.isfinite(x) else float(x) for x in v)
+        return out
+    return get_year
+
+
+def mixbuild(a):
+    from ml.mix import build_month, months_todo, save_month
+    today = dt.date.today()
+    stations = load_stations(os.path.join(a.data, "stations.json"), today)
+    log = lambda m: print(m, flush=True)  # noqa: E731
+    obs_year = obs_loader(a.data, stations, today, a.release, log)
+    cache = {}
+
+    def obs_for_year(y):
+        if y not in cache:
+            cache[y] = obs_year(y)
+        return cache[y]
+
+    t0 = time.time()
+    todo = months_todo(a.data, today)
+    log(f"mix: {len(todo)} months to collect")
+    for month, days in todo:
+        if (time.time() - t0) / 60 > a.max_minutes:
+            print("time's up; the next run carries on", flush=True)
+            break
+        R = build_month(month, days, stations, obs_for_year, log)
+        path = os.path.join(a.data, f"mix-{month}.npz")
+        save_month(path, R)
+        log(f"mix-{month}: {len(R):,} rows saved")
+        if a.release:
+            upload_release(a.release, path)
+
+
+def mixtrain(a):
+    import json
+    from ml.mix import months_todo, train as mix_train
+    today = dt.date.today()
+    left = months_todo(a.data, today)
+    if left and not a.partial:
+        print(f"mix: {len(left)} months still to collect; not training yet", flush=True)
+        return
+    stations = load_stations(os.path.join(a.data, "stations.json"), today)
+    with open(a.model) as f:
+        local = json.load(f)
+    # The website gets the mix's test results inside the place-learning report (live step).
+    model = mix_train(a.data, local, stations, a.out, log=lambda m: print(m, flush=True))
+    print(json.dumps(model["report"], indent=1))
 
 
 def main():
@@ -159,10 +236,20 @@ def main():
     v = sub.add_parser("live")
     v.add_argument("--data", required=True)
     v.add_argument("--model", required=True)
+    v.add_argument("--mix", default="", help="the AtmosDays AI mix model, once trained")
     v.add_argument("--release", default="")
     v.add_argument("--upload", action="store_true")
+    mb = sub.add_parser("mixbuild")
+    mb.add_argument("--data", required=True)
+    mb.add_argument("--max-minutes", type=float, default=300)
+    mb.add_argument("--release", default="")
+    mt = sub.add_parser("mixtrain")
+    mt.add_argument("--data", required=True)
+    mt.add_argument("--model", required=True)
+    mt.add_argument("--out", required=True)
+    mt.add_argument("--partial", action="store_true", help="train even if some months are still missing")
     a = p.parse_args()
-    {"build": build, "train": train, "live": live}[a.cmd](a)
+    {"build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":

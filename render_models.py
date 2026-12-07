@@ -241,14 +241,14 @@ FIELD_NAMES = {
     "smoke": "Wildfire smoke near the ground", "ptype": "Rain, snow, sleet or freezing rain",
     "pop6": "Chance of rain or snow, 6 hours", "tstm": "Chance of thunder, 6 hours", "snow6": "Snowfall, 6 hours",
     "ice6": "Ice buildup, 6 hours", "sky": "Cloud cover", "wind80": "Wind at 260 ft (80 m)",
-    "wind100": "Wind at 330 ft (100 m, wind farms)",
+    "wind100": "Wind at 330 ft (100 m, wind farms)", "feels": "Feels like",
 }
 # Legend used by each picture.
 FIELD_LEGEND = {"precip": "precip", "storms40": "prob", "rotation": "prob", "heavy": "prob",
                 "h200": "jet200", "h300": "jet300", "h500": "vort", "h500w": "wind500", "h700": "rh700", "h850": "t850",
                 "jet300": "jet300d", "shear": "shear5",
                 **{k: "prob" for k in ("rain24half", "rain24one", "freeze", "wind25", "pfrzra", "wind34", "fog")},
-                "pop6": "chance", "tstm": "chance", "spread500": "spread", "ice6": "ice"}
+                "pop6": "chance", "tstm": "chance", "spread500": "spread", "ice6": "ice", "feels": "temp"}
 
 # Below these values the map stays see-through.
 FADE = {"temp": None, "precip": (0.005, 0.02), "wind": (5, 15), "upper": (66, 70), "radar": (4, 6),
@@ -2454,7 +2454,7 @@ GLOBAL_FULL = FIELDS + ["ptype", "dew", "cape", "qpf", "snow", "gust", "wind100"
 
 # One order for every model's map list (the first is the one a model opens on: what's
 # falling with pressure and thickness lines, the main map on Pivotal Weather too).
-MAP_ORDER = ["ptype", "temp", "dew", "radar", "precip", "rain1", "rain6", "qpf", "snow", "snow6", "ice6", "pop6", "tstm",
+MAP_ORDER = ["ptype", "temp", "feels", "dew", "radar", "precip", "rain1", "rain6", "qpf", "snow", "snow6", "ice6", "pop6", "tstm",
              "wind", "gust", "wind80", "wind100", "sky", "mslp", "t3h", "td3h", "cape", "mlcape", "cin", "cape3h", "shear",
              "shear6", "shear1", "srh1", "lapse", "pwat", "stp", "scp", "uh", "hail", "ltng", "smoke",
              "upper", "jet250", "h200", "h300", "jet300", "h500w", "h500", "h700", "h850",
@@ -2519,9 +2519,18 @@ MODELS = {
                            "until they stop. For the full set pick RRFS or HRRR."}
        for k, name in (("arw", "HRW ARW"), ("arw2", "HRW ARW2"), ("fv3", "HRW FV3"))},
 }
+# AtmosDays AI (ml/mix_grid.py): the mix of the corrected GFS, ECMWF's AI model and NOAA's
+# blend. A Weather+ model: the website shows it only to Weather+ members.
+from ml import mix_grid  # noqa: E402
+
+MODELS["atmosai"] = {"name": "AtmosDays AI", "latest": mix_grid.latest, "fields": mix_grid.fields, "draw": mix_grid.draw,
+                     "area": "conus", "hours": mix_grid.HOURS, "maps": mix_grid.MAPS, "points": True,
+                     "points_writer": mix_grid.points_bytes, "points_spec": mix_grid.GRID, "points_name": "mix",
+                     "plan": "weatherplus", "credit": mix_grid.CREDIT, "note": mix_grid.NOTE}
 for _spec in MODELS.values():
     _spec["maps"] = ordered(_spec["maps"])
-DEFAULT_MODELS = list(MODELS)
+# AtmosDays AI runs only when asked for by name (its own group in the workflow).
+DEFAULT_MODELS = [k for k in MODELS if k != "atmosai"]
 # Taken off the page by hand: dropped from the map list the next time any model uploads.
 RETIRED = set()
 
@@ -2639,8 +2648,8 @@ def main():
             point_info = None
             if points:
                 ph = spec["hours"]
-                data = points_bytes(points, ph)
-                key = f"{model}/{run}/wind/points.bin"
+                data = spec["points_writer"](points, ph) if spec.get("points_writer") else points_bytes(points, ph)
+                key = f"{model}/{run}/{spec.get('points_name', 'wind')}/points.bin"
                 if a.out:
                     p = os.path.join(a.out, key)
                     os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -2649,8 +2658,8 @@ def main():
                 try:
                     if a.upload:
                         send("PUT", f"/weather/models/upload/{key}", data, "application/octet-stream")
-                    point_info = {**POINTS, "key": key, "hours": ph}
-                    print(f"{model}: wind at height for {len(points)} hours ({len(data) / 1e6:.1f} MB)", flush=True)
+                    point_info = {**spec.get("points_spec", POINTS), "key": key, "hours": ph}
+                    print(f"{model}: numbers at every spot for {len(points)} hours ({len(data) / 1e6:.1f} MB)", flush=True)
                 except Exception as e:  # noqa: BLE001  the maps still go up without it
                     print(f"{model}: wind at height not saved: {e!r}", flush=True)
             snd = None
@@ -2676,6 +2685,9 @@ def main():
                                      "bbox": list(ar), "ext": "webp", "past": past, "keep": [p["run"] for p in past]}
         if point_info:
             manifest["models"][model]["points"] = point_info
+        for k in ("plan", "credit"):
+            if spec.get(k):
+                manifest["models"][model][k] = spec[k]
         if snd:
             manifest["models"][model]["snd"] = snd
         for gone in RETIRED:
