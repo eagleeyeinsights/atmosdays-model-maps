@@ -71,8 +71,19 @@ def export_tree(node, out):
     if "leaf_value" in node:
         out["f"][i], out["v"][i] = -1, round(float(node["leaf_value"]), 5)
         return i
+    # The website walker only knows "value <= threshold, NaN goes the saved way".
+    # Refuse anything else rather than ship trees that quietly answer differently:
+    # category splits ("==", thresholds like "1||3||5") and zero_as_missing
+    # (missing_type "Zero", where a real 0 is treated as missing).
+    kind = node.get("decision_type", "<=")
+    if kind != "<=":
+        raise ValueError(f"unsupported split type {kind!r}: the website walker only does numeric <= splits")
+    if node.get("missing_type", "None") not in ("None", "NaN"):
+        raise ValueError(f"unsupported missing_type {node.get('missing_type')!r} (zero_as_missing): the website walker can't treat 0 as missing")
+    if not isinstance(node["threshold"], (int, float)) or isinstance(node["threshold"], bool):
+        raise ValueError(f"unsupported threshold {node['threshold']!r}: only numeric thresholds export")
     out["f"][i] = int(node["split_feature"])
-    out["t"][i] = float(node["threshold"])
+    out["t"][i] = float(node["threshold"])  # keep double precision; float32 can move a probe to the other leaf
     # Where a missing value goes. LightGBM only sends NaN the "default" way when the
     # feature had NaN while it was binned (missing_type "NaN"); otherwise (missing_type
     # "None") a NaN is read as 0 and compared like any number.
