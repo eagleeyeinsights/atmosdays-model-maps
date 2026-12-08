@@ -15,9 +15,12 @@ Data (all free, all public, read a few fields at a time with byte ranges):
   - what really happened: the same airport stations as the place-learning model
 
 Rows are kept as month files `mix-YYYY-MM.npz` in the `ml-data` release. The days are
-every third 00Z run from March 2024, leaving out the days the place-learning model
-trains on (so its correction is never scored on days it learned from) and stopping
-before the live scoreboard starts (so the scoreboard stays a fair test).
+every third 00Z run from March 2024, leaving out the exact days the place-learning model
+trains on and stopping before the live scoreboard starts (so the scoreboard stays a fair
+test). The place-learning model does learn from the runs one and two days either side of
+each mix day, at the same airports, so the AI-corrected GFS looks a little better on the
+held-back days here than it will on new days. The live scoreboard (ml/live.py) is the
+test that has none of that: score the mix there before trusting the held-back numbers.
 
 Anything that shows the mix must also show the ECMWF credit line (it learned from
 and uses AIFS numbers).
@@ -80,6 +83,11 @@ F = {k: i for i, k in enumerate(FEATURES)}
 PARAMS = {"objective": "l1", "learning_rate": 0.05, "num_leaves": 63, "min_data_in_leaf": 300, "feature_fraction": 0.85,
           "bagging_fraction": 0.7, "bagging_freq": 1, "lambda_l2": 1.0, "verbose": -1, "num_threads": 0}
 MAX_ROUNDS = 800
+# Runs this many days either side of a held-back block are left out of the tuning model, so
+# no training run's 7-day forecast is checked against the same measured hours as a held-back run.
+GAP_DAYS = 8
+# The mix must beat NOAA's blend by at least this much (°F or mph) at every lead.
+MARGIN = 0.02
 LEAD_BUCKETS = [(1, 24, "day 1"), (25, 48, "day 2"), (49, 72, "day 3"), (73, 120, "days 4-5"), (121, 168, "days 6-7")]
 
 
@@ -395,6 +403,20 @@ def is_test(init_h):
     return (day // 14) % 5 == 2
 
 
+def near_test(init_h, days=GAP_DAYS):
+    """Runs within `days` of a held-back block (but not in it): left out of the tuning model."""
+    day = (np.asarray(init_h) // 24).astype(np.int64)
+    near = np.zeros(len(day), dtype=bool)
+    for k in range(-days, days + 1):
+        near |= is_test((day + k) * 24)
+    return near & ~is_test(init_h)
+
+
+def new_place(station):
+    """One airport in five, left out of a second tuning model to check places the mix never saw."""
+    return np.asarray(station).astype(np.int64) % 5 == 0
+
+
 def mae(a):
     a = a[np.isfinite(a)]
     return round(float(np.mean(np.abs(a))), 2) if len(a) else None
@@ -414,6 +436,8 @@ def train(data, local_model, stations, out_path, log=print):
     X = features(R[:, C["lead"]], R[:, C["init"]], lat, lon, gfs, ai, aifs, nbm)
     Y = {v: R[:, C[f"obs_{v}"]] for v in VARS}
     test = is_test(R[:, C["init"]])
+    gap = near_test(R[:, C["init"]])
+    newp = new_place(R[:, C["station"]])
     first = dt.datetime.fromtimestamp(int(R[:, C["init"]].min()) * 3600, dt.timezone.utc).date()
     last = dt.datetime.fromtimestamp(int(R[:, C["init"]].max()) * 3600, dt.timezone.utc).date()
     log(f"mix: {len(R):,} rows, runs {first} to {last}, {test.sum():,} held back")
@@ -428,7 +452,7 @@ def train(data, local_model, stations, out_path, log=print):
         name = TARGETS[v]
         obs = Y[v]
         ok = np.isfinite(obs) & np.isfinite(X[:, F[f"base_{v}"]])
-        tr = ok & ~test
+        tr = ok & ~test & ~gap
         # Tuning set: the last tenth of the training runs.
         cut = np.quantile(R[tr, C["init"]], 0.9)
         fit, val = tr & (R[:, C["init"]] < cut), tr & (R[:, C["init"]] >= cut)
@@ -455,6 +479,20 @@ def train(data, local_model, stations, out_path, log=print):
         rep["all"].update({"even": mae(Xt[:, F[f"base_{v}"]] - ot), "mix": mae(mix - ot)})
         # One forecast missing: how the mix does without it (same rows).
         rep["without"] = {name2: mae(mixed(without(Xt, name2)) - ot) for name2 in ("aifs", "nbm", "ai")}
+        # Places never learned from: the same trees without one airport in five, scored there on
+        # the held-back runs (the AI-corrected GFS input still knows those airports).
+        Xn, yn = augmented(X[fit & ~newp], obs[fit & ~newp], v, seed=13)
+        bn = lgb.train(PARAMS, lgb.Dataset(Xn, yn, feature_name=FEATURES), rounds)
+        seln = ok & test & all3 & newp
+        Xs, os_ = X[seln], obs[seln]
+        mn = Xs[:, F[f"base_{v}"]] + bn.predict(Xs)
+        if v == "ws":
+            mn = np.maximum(mn, 0)
+        rep["newPlaces"] = {"rows": int(seln.sum()), "byLead": {}}
+        for a, z, lab in LEAD_BUCKETS:
+            m = (lead[seln] >= a) & (lead[seln] <= z)
+            rep["newPlaces"]["byLead"][lab] = {"nbm": mae(Xs[m, F[f"nbm_{v}"]] - os_[m]), "mix": mae(mn[m] - os_[m]), "n": int(m.sum())}
+        log(f"mix {name}: new places {rep['newPlaces']['byLead']}")
         log(f"mix {name}: held back {rep['all']}, without one {rep['without']} ({rounds} trees)")
         # The shipped trees learn from every run (held-back blocks too), with the tuned size.
         Xa, ya = augmented(X[ok], obs[ok], v, seed=11)
@@ -481,14 +519,14 @@ def train(data, local_model, stations, out_path, log=print):
 
 
 def passes(report):
-    """The mix goes on the maps only where it at least ties NOAA's blend at every lead, for each field."""
+    """The mix goes on the maps only where it beats NOAA's blend by MARGIN at every lead, for each field."""
     out = {}
     for v in VARS:
         rep = report.get(TARGETS[v])
         if not rep:
             out[TARGETS[v]] = False
             continue
-        out[TARGETS[v]] = all(b["mix"] is not None and b["nbm"] is not None and b["mix"] <= b["nbm"] + 0.02
+        out[TARGETS[v]] = all(b["mix"] is not None and b["nbm"] is not None and b["mix"] <= b["nbm"] - MARGIN
                               for b in rep["byLead"].values() if b["n"] >= 200)
     return out
 

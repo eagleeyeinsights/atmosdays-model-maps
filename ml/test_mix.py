@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from ml import mix_grid
-from ml.mix import F, features, without
+from ml.mix import F, LEADS, features, is_test, near_test, passes, without
 
 
 def sources(n, t):
@@ -35,6 +35,21 @@ class MixTests(unittest.TestCase):
         self.assertEqual(got["t"], [-20, None])
         self.assertEqual(got["td"], [-25, None])
         self.assertEqual(got["ws"], [None, None])
+
+    def test_no_training_run_shares_measured_hours_with_a_held_back_run(self):
+        inits = np.arange(19700, 20500) * 24  # every 00Z run over two years
+        test, gap = is_test(inits), near_test(inits)
+        self.assertFalse(np.any(test & gap))
+        reach = max(LEADS)
+        held = [(i, i + reach) for i in inits[test]]
+        for i in inits[~test & ~gap]:
+            self.assertFalse(any(a <= i + reach and i <= b for a, b in held))
+
+    def test_pass_needs_a_real_margin(self):
+        def rep(mix, nbm):
+            return {"byLead": {"day 1": {"mix": mix, "nbm": nbm, "n": 500}, "day 2": {"mix": 1.0, "nbm": 9.0, "n": 50}}}
+        r = {"t_f": rep(2.24, 2.25), "td_f": rep(2.20, 2.25), "ws_mph": rep(2.30, 2.25)}
+        self.assertEqual(passes(r), {"t_f": False, "td_f": True, "ws_mph": False})
 
 
 if __name__ == "__main__":
