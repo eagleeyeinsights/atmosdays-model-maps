@@ -4,27 +4,41 @@ name: AtmosDays AI mix - collect past forecasts
 # ECMWF's AI model (AIFS) and NOAA's National Blend of Models said at the 406
 # airport stations for every third 00Z run since March 2024, next to what the
 # stations measured. One month file at a time, saved to the "ml-data" release, so
-# a run that stops keeps its work and the next run carries on. Once every month
-# is in, a run has nothing to do and stops in about a minute.
+# a run that stops keeps its work.
+#
+# Two runners work at once, one from the oldest month and one from the newest.
+# Each starts a fresh run of itself when it runs out of time and months are left
+# (GitHub's schedule below is only a backup: it often skips). Once every month is
+# in, a run has nothing to do and stops in about a minute.
 #
 # All public data (NOAA and ECMWF open data on AWS, no customer places). This
 # repo is public, so GitHub doesn't count the minutes. ECMWF's copy slows down
-# heavy downloads, so each run takes it gently.
+# heavy downloads, so each runner takes it gently.
 on:
   schedule:
     - cron: '23 */4 * * *'
   workflow_dispatch:
+    inputs:
+      order:
+        description: 'Which end to work from (both = two runners)'
+        type: choice
+        options: [both, oldest, newest]
+        default: both
 
 permissions:
   contents: write  # upload the month files to the ml-data release
-
-concurrency:
-  group: ai-mix-backfill
-  cancel-in-progress: false
+  actions: write   # start the next run while months are left
 
 jobs:
   collect:
     if: github.repository == 'eagleeyeinsights/atmosdays-model-maps'
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ${{ fromJSON((inputs.order == 'oldest' || inputs.order == 'newest') && format('["{0}"]', inputs.order) || '["oldest", "newest"]') }}
+    concurrency:
+      group: ai-mix-backfill-${{ matrix.order }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
@@ -45,4 +59,15 @@ jobs:
           gh release download ml-data -R "$GITHUB_REPOSITORY" -D data --clobber -p 'mix-*' -p 'obs-*' -p 'stations.json' || true
           ls -la data
       - name: Collect more months
-        run: python -m ml.run mixbuild --data data --max-minutes 270 --release ml-data
+        run: |
+          python -c "from ml.mix import months_todo; print(len(months_todo('data')))" > left-before.txt
+          python -m ml.run mixbuild --data data --max-minutes 270 --release ml-data ${{ matrix.order == 'newest' && '--newest-first' || '' }}
+      - name: Carry on in a new run while months are left
+        run: |
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D data --skip-existing -p 'mix-*' || true
+          left=$(python -c "from ml.mix import months_todo; print(len(months_todo('data')))")
+          echo "months left: $left"
+          # Only when this run got somewhere, so a source that is down can't start runs forever.
+          if [ "$left" -gt 0 ] && [ "$left" -lt "$(cat left-before.txt)" ]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ai-mix-backfill.yml/dispatches" -f ref=main -f "inputs[order]=${{ matrix.order }}"
+          fi

@@ -192,8 +192,8 @@ def mixbuild(a):
         return cache[y]
 
     t0 = time.time()
-    todo = months_todo(a.data, today)
-    log(f"mix: {len(todo)} months to collect")
+    todo = months_todo(a.data, today, newest_first=a.newest_first)
+    log(f"mix: {len(todo)} months to collect{' (newest first)' if a.newest_first else ''}")
     for month, days in todo:
         if (time.time() - t0) / 60 > a.max_minutes:
             print("time's up; the next run carries on", flush=True)
@@ -243,6 +243,7 @@ def main():
     mb.add_argument("--data", required=True)
     mb.add_argument("--max-minutes", type=float, default=300)
     mb.add_argument("--release", default="")
+    mb.add_argument("--newest-first", action="store_true", help="work back from the newest month (a second runner starts at the other end)")
     mt = sub.add_parser("mixtrain")
     mt.add_argument("--data", required=True)
     mt.add_argument("--model", required=True)

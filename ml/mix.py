@@ -32,6 +32,7 @@ import math
 import os
 import random
 import re
+import time
 
 import numpy as np
 
@@ -99,12 +100,13 @@ def mix_days(today=None):
     return days
 
 
-def months_todo(data, today=None):
-    """Month files not built yet (oldest first), with their days."""
+def months_todo(data, today=None, newest_first=False):
+    """Month files not built yet (oldest first, or newest first), with their days."""
     by_month = {}
     for d in mix_days(today):
         by_month.setdefault(d.strftime("%Y-%m"), []).append(d)
-    return [(m, ds) for m, ds in sorted(by_month.items()) if not os.path.exists(os.path.join(data, f"mix-{m}.npz"))]
+    return [(m, ds) for m, ds in sorted(by_month.items(), reverse=newest_first)
+            if not os.path.exists(os.path.join(data, f"mix-{m}.npz"))]
 
 
 # ---- forecasts at the stations -----------------------------------------------------
@@ -207,6 +209,15 @@ def aifs_day(run, lats, lons, leads, src="aifs-single", base=ECMWF_AWS, workers=
         for h, v in pool.map(one, leads):
             if v is not None:
                 out[h] = v
+    # ECMWF's copy turns busy downloaders away (SlowDown): one slower pass for the hours missed.
+    missed = [h for h in leads if h not in out]
+    if missed and len(missed) < len(leads):
+        time.sleep(15)
+        for h in missed:
+            _, v = one(h)
+            if v is not None:
+                out[h] = v
+            time.sleep(1)
     return out
 
 
