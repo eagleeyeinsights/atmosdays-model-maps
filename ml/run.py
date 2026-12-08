@@ -13,6 +13,8 @@
       see ml/mix.py), one month file at a time, oldest first.
   python -m ml.run s2build --data DIR [--max-minutes N] [--release TAG] [--part I --parts N]
       Collects the stage 2 history (rain, gusts, cloud, pressure; see ml/stage2.py).
+  python -m ml.run raintrain --data DIR --out FILE
+      Trains rain chance and amount (ml/rain.py) from the stage 2 history.
   python -m ml.run mixtrain --data DIR --model FILE --out FILE [--partial]
       Trains the mix (needs the place-learning model FILE for its GFS correction).
 """
@@ -281,6 +283,13 @@ def s2build(a):
             f.write(str(left))
 
 
+def raintrain(a):
+    """Train AtmosDays AI rain (ml/rain.py) from the stage 2 history in DIR."""
+    from ml.rain import train as rain_train
+    stations = load_stations(os.path.join(a.data, "stations.json"), dt.date.today())
+    rain_train(a.data, stations, a.out, every=a.every, log=lambda m: print(m, flush=True))
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -315,8 +324,12 @@ def main():
     sb.add_argument("--part", type=int, default=0, help="this runner's share of the months (0 to parts-1)")
     sb.add_argument("--parts", type=int, default=1)
     sb.add_argument("--left-file", default="", help="write how many month files are still to do")
+    rt = sub.add_parser("raintrain")
+    rt.add_argument("--data", required=True)
+    rt.add_argument("--out", required=True)
+    rt.add_argument("--every", type=int, default=1, help="use every Nth run of each month (a quick trial)")
     a = p.parse_args()
-    {"s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"raintrain": raintrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":
