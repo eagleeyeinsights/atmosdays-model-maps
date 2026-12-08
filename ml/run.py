@@ -11,6 +11,8 @@
   python -m ml.run mixbuild --data DIR [--max-minutes N] [--release TAG]
       Collects the AtmosDays AI mix rows (GFS, ECMWF AIFS and NBM at the stations,
       see ml/mix.py), one month file at a time, oldest first.
+  python -m ml.run s2build --data DIR [--max-minutes N] [--release TAG] [--part I --parts N]
+      Collects the stage 2 history (rain, gusts, cloud, pressure; see ml/stage2.py).
   python -m ml.run mixtrain --data DIR --model FILE --out FILE [--partial]
       Trains the mix (needs the place-learning model FILE for its GFS correction).
 """
@@ -222,6 +224,63 @@ def mixtrain(a):
     print(json.dumps(model["report"], indent=1))
 
 
+def s2build(a):
+    """Collect AtmosDays AI stage 2 history (ml/stage2.py): forecasts by month, then what happened."""
+    import json
+    from ml import stage2 as s2
+    today = dt.date.today()
+    log = lambda m: print(m, flush=True)  # noqa: E731
+    os.makedirs(a.data, exist_ok=True)
+    stations = load_stations(os.path.join(a.data, "stations.json"), today)
+    lats, lons = s2.load_places(stations)
+    names = set()
+    if a.release:
+        got = subprocess.run(["gh", "release", "view", a.release, "--json", "assets"], capture_output=True, text=True)
+        names = {x["name"] for x in json.loads(got.stdout or "{}").get("assets", [])}
+    by = s2.months(today)
+    newest = sorted(by)[-2:]  # these can still grow: look inside them
+
+    def pending(kind, month):
+        name = f"{kind}-{month}.npz"
+        path = os.path.join(a.data, name)
+        if name in names and not os.path.exists(path):
+            if month not in newest and kind == "s2":
+                return None  # a finished month already in the release
+            subprocess.run(["gh", "release", "download", a.release, "-D", a.data, "-p", name, "--clobber"], check=False)
+        return path
+
+    t0 = time.time()
+    left = 0
+    for kind in ("truth", "s2"):
+        months = sorted(set(by) | ({(max(by[max(by)]) + dt.timedelta(days=7)).strftime("%Y-%m")} if kind == "truth" else set()), reverse=True)
+        for month in months[a.part::a.parts]:
+            path = pending(kind, month)
+            if path is None:
+                continue
+            if kind == "truth":
+                if s2.truth_done(path, month, today) or (f"truth-{month}.npz" in names and month not in newest and os.path.exists(path)):
+                    continue
+            elif s2.month_done(path, by[month]):
+                continue
+            if (time.time() - t0) / 60 > a.max_minutes:
+                left += 1
+                continue
+            if kind == "truth":
+                T, unix = s2.build_truth(month, lats, lons, today, log)
+                s2.save_truth(path, T, unix)
+            else:
+                A, days = s2.build_month(month, by[month], lats, lons, old=path, log=log)
+                s2.save_month(path, A, days)
+                log(f"s2-{month}: {len(days)} runs saved")
+            if a.release:
+                upload_release(a.release, path)
+            os.remove(path)  # the files are big; the release keeps them
+    log(f"stage 2: {left} month files left for the next run")
+    if a.left_file:
+        with open(a.left_file, "w") as f:
+            f.write(str(left))
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -249,8 +308,15 @@ def main():
     mt.add_argument("--model", required=True)
     mt.add_argument("--out", required=True)
     mt.add_argument("--partial", action="store_true", help="train even if some months are still missing")
+    sb = sub.add_parser("s2build")
+    sb.add_argument("--data", required=True)
+    sb.add_argument("--max-minutes", type=float, default=300)
+    sb.add_argument("--release", default="")
+    sb.add_argument("--part", type=int, default=0, help="this runner's share of the months (0 to parts-1)")
+    sb.add_argument("--parts", type=int, default=1)
+    sb.add_argument("--left-file", default="", help="write how many month files are still to do")
     a = p.parse_args()
-    {"build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":

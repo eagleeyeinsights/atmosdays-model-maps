@@ -1,0 +1,65 @@
+name: AtmosDays AI stage 2 - collect past forecasts
+
+# Collects the history AtmosDays AI needs for rain, gusts, cloud cover and pressure
+# (ml/stage2.py): what the GFS, ECMWF AIFS, NBM, ECMWF IFS and HRRR said for every
+# third 00Z run since March 2024, at the 406 airports and 1,500 other places, next
+# to what NOAA's rain and surface analyses say happened. One month file at a time,
+# saved to the "ml-data" release, so a run that stops keeps its work.
+#
+# Four runners share the months. Each starts a fresh run of itself when it runs out
+# of time and months are left. Once every month is in, a run stops in a minute; the
+# weekly schedule then only adds the newest runs.
+#
+# All public data (NOAA and ECMWF open data on AWS, no customer places). This repo
+# is public, so GitHub doesn't count the minutes.
+on:
+  schedule:
+    - cron: '41 9 * * 3'
+  workflow_dispatch:
+    inputs:
+      part:
+        description: 'Which share of the months (all = four runners)'
+        type: choice
+        options: [all, '0', '1', '2', '3']
+        default: all
+
+permissions:
+  contents: write  # upload the month files to the ml-data release
+  actions: write   # start the next run while months are left
+
+jobs:
+  collect:
+    if: github.repository == 'eagleeyeinsights/atmosdays-model-maps'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON((inputs.part && inputs.part != 'all') && format('[{0}]', inputs.part) || '[0, 1, 2, 3]') }}
+    concurrency:
+      group: ai-stage2-backfill-${{ matrix.part }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: ml/requirements.txt
+      - run: pip install -r ml/requirements.txt
+      - name: Collect more months
+        run: |
+          mkdir -p data
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D data --clobber -p 'stations.json'
+          python -m ml.run s2build --data data --max-minutes 270 --release ml-data --part ${{ matrix.part }} --parts 4 --left-file left.txt
+      - name: Carry on in a new run while months are left
+        run: |
+          left=$(cat left.txt 2>/dev/null || echo 0)
+          echo "month files left: $left"
+          if [ "$left" -gt 0 ]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ai-stage2-backfill.yml/dispatches" -f ref=main -f "inputs[part]=${{ matrix.part }}"
+          fi
