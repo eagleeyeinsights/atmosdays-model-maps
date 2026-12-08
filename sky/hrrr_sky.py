@@ -268,6 +268,24 @@ def decode(msg, want_latlon=False):
         eccodes.codes_release(gid)
 
 
+class MissingFile(Exception):
+    """NOAA answered 404 for a forecast file (or its index) one event needs."""
+
+    def __init__(self, url):
+        super().__init__(url)
+        self.url = url
+
+
+def fetch(url, headers=None):
+    """get(), but a 404 names the file: one missing forecast hour skips its event, not the job."""
+    try:
+        return get(url, headers=headers)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise MissingFile(url) from e
+        raise
+
+
 class Reader:
     """Downloads only the needed fields of each hour, once, and keeps them on the 0.1 degree grid."""
 
@@ -291,7 +309,7 @@ class Reader:
             return out
         url = self.run.url(fh)
         wanted = [RAIN] if rain_only else CLOUDS + OTHER + [RAIN]
-        rng = byte_ranges(get(url + ".idx").decode(), wanted)
+        rng = byte_ranges(fetch(url + ".idx").decode(), wanted)
         missing = [w for w in wanted if w not in rng]
         if missing:
             raise SystemExit(f"{url}: fields not in the file: {missing}")
@@ -306,7 +324,7 @@ class Reader:
                 groups.append([a, [name], b])
         out = {}
         for a, names, b in groups:
-            data = get(url, headers={"Range": f"bytes={a}-{'' if b is None else b}"})
+            data = fetch(url, headers={"Range": f"bytes={a}-{'' if b is None else b}"})
             self.bytes += len(data)
             self.reads += 1
             pos = 0
@@ -497,10 +515,19 @@ def main():
     print("runs:", runs[:5])
     print("events:", [(k, d, r) for k, d, r in events])
     readers = {}
+    done, skipped = 0, []
     for kind, ymd, run in events:
         t1 = time.time()
         reader = readers.setdefault((run.model, run.time), Reader(run))
-        grid, meta = build_event(reader, kind, ymd, run)
+        try:
+            grid, meta = build_event(reader, kind, ymd, run)
+        except MissingFile as e:
+            # NOAA sometimes leaves one hour out of a run. Skip this event: the site keeps its last
+            # complete forecast for it (nothing is uploaded), and the other events still go up.
+            # Missing fields, other HTTP errors and upload errors still stop the job.
+            print(f"SKIPPED {kind} {ymd} from {run.model} {run.time:%Y%m%d%H}: NOAA has no {e.url} (404)")
+            skipped.append((kind, ymd, e.url))
+            continue
         slot = slot_of(ymd)
         body = grid.tobytes()
         meta["file"] = f"sky/{kind}-{slot}-{grid_version(run)}.bin"
@@ -524,6 +551,11 @@ def main():
             # The grid first under its own new name, then the JSON that points to it.
             put(meta["file"], body, "application/octet-stream")
             put(f"sky/{kind}-{slot}.json", json.dumps(meta, separators=(",", ":")).encode(), "application/json")
+        done += 1
+    if skipped:
+        print(f"{len(skipped)} of {len(events)} events skipped for missing NOAA files:", *[f"  {k} {d}: {u}" for k, d, u in skipped], sep="\n")
+        if not done:
+            raise SystemExit("every planned event was skipped: NOAA files missing")
     total_mb = sum(r.bytes for r in readers.values()) / 1e6
     reads = sum(r.reads for r in readers.values())
     print(f"downloaded {total_mb:.0f} MB in {reads} byte-range reads; done in {time.time() - t0:.0f}s")
