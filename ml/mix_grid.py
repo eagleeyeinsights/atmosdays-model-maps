@@ -33,19 +33,21 @@ HOURS = list(range(6, 169, 6))
 RUN_HOURS = sorted(set(range(1, 49)) | set(HOURS))
 # The website reads one spot's numbers with one small read: [cell][field][hour], one byte each.
 GRID = {"west": -126.0, "south": 21.5, "step": 0.1, "nx": 600, "ny": 290,
-        "fields": ["t", "td", "ws", "pop", "rain", "wx"], "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0, "wx": 0},
+        "fields": ["t", "td", "ws", "pop", "rain", "wx", "gust", "sky"],
+        "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0, "wx": 0, "gust": 0, "sky": 0},
         "scales": {"rain": 100},  # rain is stored in hundredths of an inch (6 hours ending at each hour)
         # wx (first 48 hours): what falls in the 6 hours: 0 nothing, 1 rain, 2 snow, 3 sleet, 4 freezing rain, +8 with lightning
-        "missing": 255, "units": {"t": "F", "td": "F", "ws": "mph", "pop": "%", "rain": "in", "wx": "code"}}
+        "missing": 255, "units": {"t": "F", "td": "F", "ws": "mph", "pop": "%", "rain": "in", "wx": "code", "gust": "mph", "sky": "%"}}
 CREDIT = "Contains ECMWF AIFS and IFS data, © ECMWF, CC BY 4.0. NOAA GFS, NBM and HRRR."
 NOTE = ("AtmosDays AI: our own forecast, mixed from NOAA's GFS (corrected by our model), ECMWF's AI model "
         "and NOAA's National Blend by trees that learned from 2024-2026 forecasts at 406 airports. "
-        "Rain chance and amount come from a second set of trees that also read ECMWF's main model and "
+        "Gusts and cloud cover are NOAA's blend corrected by trees that also read the GFS, ECMWF and HRRR. Rain chance and amount come from another set of trees that also read ECMWF's main model and "
         "NOAA's HRRR, tested against NOAA's blend at 1,900 places. For the first 48 hours the hourly maps take each "
         "storm's shape, the rain, snow or ice type and the lightning (black outline) from the HRRR and the amounts from "
         "our trees; after that no model can place single storms, so the rain maps turn smooth. For the upper air pick another model.")
 # (The ECMWF credit goes with the model's "credit"; the website and app show it under the maps.)
-MAPS = ["ptype", "rain1", "temp", "feels", "dew", "wind", "pop6", "rain6", "qpf"]
+MAPS = ["ptype", "rain1", "temp", "feels", "dew", "wind", "gust", "sky", "pop6", "rain6", "qpf"]
+GC_MAPS = {"gust": "gust", "sky": "tcc"}  # map -> which gust/cloud test it needs (ml/gustcloud.py)
 NEEDS = {"temp": ["t_f"], "dew": ["td_f"], "wind": ["ws_mph"], "feels": ["t_f", "td_f", "ws_mph"]}
 RAIN_MAPS = {"pop6": "chance", "rain6": "amount", "qpf": "amount", "ptype": "amount", "rain1": "amount"}  # map -> which rain test it needs
 
@@ -81,9 +83,10 @@ def shown_maps():
     if not m:
         return []
     passes = m[4]
-    from ml import rain_grid
-    rain = rain_grid.shown()
-    return [k for k in MAPS if (rain[RAIN_MAPS[k]] if k in RAIN_MAPS else all(passes.get(t) for t in NEEDS[k]))]
+    from ml import gc_grid, rain_grid
+    rain, gc = rain_grid.shown(), gc_grid.shown()
+    return [k for k in MAPS if (rain[RAIN_MAPS[k]] if k in RAIN_MAPS else gc[GC_MAPS[k]] if k in GC_MAPS
+                                else all(passes.get(t) for t in NEEDS[k]))]
 
 
 def grid_area():
@@ -280,7 +283,7 @@ def fields(run, h):
     """One hour's numbers. The 6-hourly hours carry the mix and the rain trees; hours 1-48 also carry
     the storm detail (h not in HOURS: only that)."""
     from render_models import area
-    from ml import rain_grid, storm_grid
+    from ml import gc_grid, rain_grid, storm_grid
     g = mixed(run, h) if h in HOURS else {}
     out, rain, show = {}, None, rain_grid.shown()
     if show["chance"]:
@@ -292,6 +295,15 @@ def fields(run, h):
                     g["rain"], g["total"] = rain[h]["rain"], rain[h]["total"]
         except Exception as e:  # noqa: BLE001  rain can't stop the temperature maps
             print(f"  atmosai {run} +{h}h: no rain ({e!r})", flush=True)
+    if h in HOURS and any(gc_grid.shown().values()):
+        try:
+            r = gc_grid.whole_run(run, grid_area())[h]
+            if r.get("gust") is not None:
+                g["gust"] = np.maximum(r["gust"], g["ws"]) if g.get("ws") is not None else r["gust"]  # a gust is never under the wind
+            if r.get("tcc") is not None:
+                g["sky"] = r["tcc"]
+        except Exception as e:  # noqa: BLE001  gusts and cloud can't stop the other maps
+            print(f"  atmosai {run} +{h}h: no gusts or cloud ({e!r})", flush=True)
     if rain and show["amount"]:
         ar = area("conus")
         try:
@@ -344,6 +356,10 @@ def draw(f, h):
                "feels": temp_pic(ar, feels_like(t, td, ws))}
     if f.get("pop") is not None:
         out["pop6"] = picture(ar, fill(to_pixels(f["pop"], ar), "chance"))
+    if f.get("gust") is not None:
+        out["gust"] = picture(ar, colorize(to_pixels(f["gust"], ar), "gust"))
+    if f.get("sky") is not None:
+        out["sky"] = picture(ar, fill(to_pixels(f["sky"], ar), "sky"))
     for name, px, key, legend in (("rain6", "rain_px", "rain", "rain6"), ("qpf", "total_px", "total", "qpf")):
         v = detailed(f.get(px), f.get(key), ar)
         if v is not None:
