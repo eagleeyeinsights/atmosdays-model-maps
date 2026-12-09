@@ -33,23 +33,23 @@ HOURS = list(range(6, 169, 6))
 RUN_HOURS = sorted(set(range(1, 49)) | set(HOURS))
 # The website reads one spot's numbers with one small read: [cell][field][hour], one byte each.
 GRID = {"west": -126.0, "south": 21.5, "step": 0.1, "nx": 600, "ny": 290,
-        "fields": ["t", "td", "ws", "pop", "rain", "wx", "gust", "sky", "mslp"],
-        "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0, "wx": 0, "gust": 0, "sky": 0, "mslp": -900},  # pressure is stored as hPa - 900
-        "scales": {"rain": 100},  # rain is stored in hundredths of an inch (6 hours ending at each hour)
+        "fields": ["t", "td", "ws", "pop", "rain", "wx", "gust", "sky", "mslp", "snow"],
+        "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0, "wx": 0, "gust": 0, "sky": 0, "mslp": -900, "snow": 0},  # pressure is stored as hPa - 900
+        "scales": {"rain": 100, "snow": 10},  # snow in tenths of an inch; rain is stored in hundredths of an inch (6 hours ending at each hour)
         # wx (first 48 hours): what falls in the 6 hours: 0 nothing, 1 rain, 2 snow, 3 sleet, 4 freezing rain, +8 with lightning
-        "missing": 255, "units": {"t": "F", "td": "F", "ws": "mph", "pop": "%", "rain": "in", "wx": "code", "gust": "mph", "sky": "%", "mslp": "hPa"}}
+        "missing": 255, "units": {"t": "F", "td": "F", "ws": "mph", "pop": "%", "rain": "in", "wx": "code", "gust": "mph", "sky": "%", "mslp": "hPa", "snow": "in"}}
 CREDIT = "Contains ECMWF AIFS and IFS data, © ECMWF, CC BY 4.0. NOAA GFS, NBM and HRRR."
 NOTE = ("AtmosDays AI: our own forecast, mixed from NOAA's GFS (corrected by our model), ECMWF's AI model "
         "and NOAA's National Blend by trees that learned from 2024-2026 forecasts at 406 airports. "
-        "Gusts and cloud cover are NOAA's blend corrected by trees that also read the GFS, ECMWF and HRRR. Sea-level pressure is the GFS, ECMWF and HRRR average corrected by trees that learned from airport barometers. Rain chance and amount come from another set of trees that also read ECMWF's main model and "
+        "Gusts and cloud cover are NOAA's blend corrected by trees that also read the GFS, ECMWF and HRRR. Snowfall is NOAA's blended snowfall for now (ours needs a winter of measured snow to learn from). Sea-level pressure is the GFS, ECMWF and HRRR average corrected by trees that learned from airport barometers. Rain chance and amount come from another set of trees that also read ECMWF's main model and "
         "NOAA's HRRR, tested against NOAA's blend at 1,900 places. For the first 48 hours the hourly maps take each "
         "storm's shape, the rain, snow or ice type and the lightning (black outline) from the HRRR and the amounts from "
-        "our trees; after that no model can place single storms, so the rain maps turn smooth. For the upper air pick another model.")
+        "our trees; after that no model can place single storms, so the rain maps turn smooth and the type comes from NOAA's blend. For the upper air pick another model.")
 # (The ECMWF credit goes with the model's "credit"; the website and app show it under the maps.)
-MAPS = ["ptype", "rain1", "temp", "feels", "dew", "wind", "gust", "sky", "mslp", "pop6", "rain6", "qpf"]
+MAPS = ["ptype", "rain1", "temp", "feels", "dew", "wind", "gust", "sky", "mslp", "pop6", "rain6", "qpf", "snow6", "snow"]
 GC_MAPS = {"gust": "gust", "sky": "tcc", "mslp": "mslp"}  # map -> which gust/cloud test it needs (ml/gustcloud.py)
 NEEDS = {"temp": ["t_f"], "dew": ["td_f"], "wind": ["ws_mph"], "feels": ["t_f", "td_f", "ws_mph"]}
-RAIN_MAPS = {"pop6": "chance", "rain6": "amount", "qpf": "amount", "ptype": "amount", "rain1": "amount"}  # map -> which rain test it needs
+RAIN_MAPS = {"pop6": "chance", "rain6": "amount", "qpf": "amount", "ptype": "amount", "rain1": "amount", "snow6": "amount", "snow": "amount"}  # map -> which rain test it needs
 
 _models = {}
 _models_lock = threading.Lock()
@@ -304,6 +304,10 @@ def fields(run, h):
                 g["pop"] = rain[h]["pop"]
                 if show["amount"]:
                     g["rain"], g["total"] = rain[h]["rain"], rain[h]["total"]
+                    if rain[h].get("snow") is not None:
+                        g["snow"], g["snow_total"] = rain[h]["snow"], rain[h]["snow_total"]
+                    if rain[h].get("wx") is not None:
+                        g["wx"] = rain[h]["wx"]  # NOAA's blend; the first 48 hours are replaced by HRRR's below
         except Exception as e:  # noqa: BLE001  rain can't stop the temperature maps
             print(f"  atmosai {run} +{h}h: no rain ({e!r})", flush=True)
     if h in HOURS and any(gc_grid.shown().values()):
@@ -326,7 +330,9 @@ def fields(run, h):
                 out["rain_px"] = storm_grid.six(run, h, rain, ar, to_pixels) if h <= storm_grid.HOURLY[-1] else None
                 out["total_px"] = storm_grid.total(run, h, rain, ar, to_pixels)
                 if h <= storm_grid.HOURLY[-1]:
-                    g["wx"] = storm_grid.spot_codes(run, h, rain, ar, to_pixels, *cell_pixels(ar))
+                    codes = storm_grid.spot_codes(run, h, rain, ar, to_pixels, *cell_pixels(ar))
+                    if codes is not None:
+                        g["wx"] = codes
         except Exception as e:  # noqa: BLE001  the smooth rain maps are drawn instead
             print(f"  atmosai {run} +{h}h: no storm detail ({e!r})", flush=True)
     return {**g, **out, "pts": g if h in HOURS else None}
@@ -380,6 +386,9 @@ def draw(f, h):
         v = detailed(f.get(px), f.get(key), ar)
         if v is not None:
             out[name] = picture(ar, fill(v, legend))
+    if f.get("snow") is not None:
+        out["snow6"] = picture(ar, fill(to_pixels(f["snow"], ar), "snow6"))
+        out["snow"] = picture(ar, fill(to_pixels(f["snow_total"], ar), "snow"))
     if f.get("storm"):
         out["rain1"] = picture(ar, fill(f["storm"]["rate"], "rain1"))
         out["ptype"] = type_pic(ar, f["storm"])

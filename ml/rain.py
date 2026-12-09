@@ -158,6 +158,85 @@ def calibrated(p, cal):
     return np.interp(p, cal["said"], cal["happened"]) if cal else p
 
 
+SHOW_CHANCE = 0.15  # under this chance no amount is given at all
+
+
+def amount_calibration(shown_mm, y, bins=16):
+    """Points (said, happened), in mm, that turn the trees' amount into the amount to expect.
+
+    The amount trees learn the square root of the rain, which keeps single downpours from
+    dominating but lands near the typical amount, not the average one: added up, it comes to
+    about half of what falls. This line reads each shown amount as the average that fell when
+    the trees said that much (equal-sized bands of the held-back rows, never going down), so
+    day and week totals, and the snow worked out from them, add up to what is measured."""
+    s = shown_mm > 0
+    if s.sum() < 200 * bins:
+        return None
+    edges = np.unique(np.quantile(shown_mm[s], np.linspace(0, 1, bins + 1)))
+    said, hap = [0.0], [0.0]
+    for a, b in zip(edges[:-1], edges[1:]):
+        k = s & (shown_mm >= a) & (shown_mm <= b)
+        if k.sum() >= 200:
+            said.append(float(shown_mm[k].mean()))
+            hap.append(float(y[k].mean()))
+    hap = np.maximum.accumulate(hap)
+    keep = [0] + [i for i in range(1, len(said)) if said[i] > said[i - 1]]
+    return {"said": [round(said[i], 4) for i in keep], "happened": [round(float(hap[i]), 4) for i in keep]}
+
+
+def amount_calibration_by_lead(raw_mm, y, lead):
+    """One straightening line per stretch of the forecast. The trees hedge more the further out they
+    look, so one line for every lead leaves day 1 too wet and days 6-7 too dry."""
+    lines = [amount_calibration(raw_mm[(lead >= a) & (lead <= z)], y[(lead >= a) & (lead <= z)]) for a, z, _ in LEAD_BUCKETS]
+    if any(ln is None for ln in lines):
+        return amount_calibration(raw_mm, y)
+    return {"leads": [[a, z] for a, z, _ in LEAD_BUCKETS], "lines": lines}
+
+
+def _along(mm, cal):
+    said, hap = np.asarray(cal["said"]), np.asarray(cal["happened"])
+    out = np.interp(mm, said, hap)
+    return np.where(mm > said[-1], mm * hap[-1] / said[-1], out)
+
+
+def expected_amount(mm, cal, lead=None):
+    """The trees' amount -> the amount to expect (mm). Past the last point the last ratio carries on.
+    `lead` (hours, one number or one per row) picks the line when the model holds one per stretch."""
+    if not cal:
+        return mm
+    if "lines" not in cal:
+        return _along(mm, cal)
+    mm = np.asarray(mm, dtype=float)
+    lead = np.broadcast_to(np.asarray(168 if lead is None else lead), mm.shape)
+    out = np.array(mm, dtype=float)
+    for (a, z), line in zip(cal["leads"], cal["lines"]):
+        k = (lead >= a) & (lead <= z) if z < cal["leads"][-1][1] else lead >= a
+        out[k] = _along(mm[k], line)
+    return out
+
+
+def amount_totals(raw_mm, y, nbm_mm, init, lead):
+    """How the amounts add up against what fell (average inches per 6 hours) before and after
+    straightening, overall and by lead. The lines are fitted on half of the held-back runs and
+    checked on the other half."""
+    half = (init // 72) % 2 == 0
+    after = np.full(len(y), np.nan)
+    for fit_rows, check in ((half, ~half), (~half, half)):
+        cal = amount_calibration_by_lead(raw_mm[fit_rows], y[fit_rows], lead[fit_rows])
+        if not cal:
+            return None
+        after[check] = expected_amount(raw_mm[check], cal, lead[check])
+    rm = lambda a: round(float(np.sqrt(np.mean(a ** 2))) / MM_IN, 4)  # noqa: E731
+    avg = lambda a: round(float(np.mean(a)) / MM_IN, 4)  # noqa: E731
+    by = {}
+    for a, z, lab in LEAD_BUCKETS:
+        m = (lead >= a) & (lead <= z)
+        if m.sum():
+            by[lab] = {"fellIn": avg(y[m]), "before": avg(raw_mm[m]), "after": avg(after[m]), "nbm": avg(nbm_mm[m])}
+    return {"fellIn": avg(y), "before": avg(raw_mm), "after": avg(after), "nbm": avg(nbm_mm),
+            "rmseIn": {"before": rm(raw_mm - y), "after": rm(after - y), "nbm": rm(nbm_mm - y)}, "byLead": by}
+
+
 def mae_in(a):
     return round(float(np.mean(np.abs(a))) / MM_IN, 4) if len(a) else None
 
@@ -203,12 +282,14 @@ def fit(X, y, rows, val, rounds=None):
     return out[0], out[1], used
 
 
-def predict(chance_b, amount_b, X, rounds=None):
-    """(chance 0-1, amount mm). No amount where the chance is slim, so light noise doesn't draw as rain."""
+def predict(chance_b, amount_b, X, rounds=None, raw=False):
+    """(chance 0-1, amount mm). No amount where the chance is slim, so light noise doesn't draw as rain
+    (`raw` keeps it, for adding up totals)."""
     r = rounds or [None, None]
     c = chance_b.predict(X, num_iteration=r[0])
     a = np.maximum(amount_b.predict(X, num_iteration=r[1]), 0) ** 2
-    a[c < 0.15] = 0
+    if not raw:
+        a[c < SHOW_CHANCE] = 0
     return c, a
 
 
@@ -227,9 +308,14 @@ def train(data, stations, out_path, every=1, log=print):
     fitr, val = tr & (init < cut), tr & (init >= cut)
     cb, ab, rounds = fit(X, y, fitr, val)
     sel = ok & test
-    c, a = predict(cb, ab, X[sel], rounds)
+    c, raw = predict(cb, ab, X[sel], rounds, raw=True)
+    a = np.where(c < SHOW_CHANCE, 0.0, raw)
     rep = score(c, a, y[sel], nbm_mm[sel], nbm_pop[sel], lead[sel])
     cal = calibration(c, (y[sel] >= WET_MM).astype(np.float64))
+    # The amount to expect, one line per stretch of the forecast, fitted on the held-back rows.
+    totals = amount_totals(raw, y[sel], nbm_mm[sel], init[sel], lead[sel])
+    amount_cal = amount_calibration_by_lead(raw, y[sel], lead[sel])
+    log(f"rain amounts add up to (in per 6 h): fell {totals and totals['fellIn']}, ours before {totals and totals['before']}, after {totals and totals['after']}, NBM {totals and totals['nbm']}")
     log(f"rain held back: chance {rep['chance']}, by lead " + json.dumps({k: (v['chance'], v['amountIn']) for k, v in rep['byLead'].items()}))
     # Places never learned from.
     cn, an, _ = fit(X, y, fitr & ~newp, None, rounds)
@@ -249,9 +335,9 @@ def train(data, stations, out_path, every=1, log=print):
              "features": FEATURES, "wetLineIn": 0.01, "credit": ECMWF_CREDIT,
              "report": {"rows": int(ok.sum()), "from": first.isoformat(), "to": last.isoformat(), "heldBack": rep,
                         "newPlaces": new, "byKind": kinds, "rounds": rounds, "passes": passes(rep),
-                        "calibration": cal}}
+                        "calibration": cal, "amountTotals": totals, "amountCalibration": amount_cal}}
     native = {"features": FEATURES, "chance": cf_.model_to_string(), "amount": af_.model_to_string(),
-              "trainedThrough": model["trainedThrough"], "passes": model["report"]["passes"], "calibration": cal}
+              "trainedThrough": model["trainedThrough"], "passes": model["report"]["passes"], "calibration": cal, "amountCalibration": amount_cal}
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     with open(os.path.splitext(out_path)[0] + "-report.json", "w") as f:
         json.dump(model, f, indent=1)

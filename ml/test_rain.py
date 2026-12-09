@@ -87,3 +87,27 @@ def test_storm_blocks_and_codes():
     assert c[0, 0] == 9 and c[1, 1] == 0 and c[2, 2] == 2 and c[3, 3] == 0
     data = mix_grid.points_bytes({6: {"wx": np.full((mix_grid.GRID["ny"], mix_grid.GRID["nx"]), 9.0)}})
     assert mix_grid.read_point(data, 35.0, -97.0)["wx"][0] == 9
+
+
+def test_expected_amount_adds_up():
+    import numpy as np
+    from ml import rain
+    rng = np.random.default_rng(1)
+    said = rng.gamma(0.6, 2.0, 80000)
+    lead = rng.choice([6, 30, 60, 100, 150], 80000)
+    low = np.where(lead > 72, 3.0, 1.5)                  # the trees run lower the further out they look
+    fell = said * low * rng.gamma(2.0, 0.5, 80000)
+    cal = rain.amount_calibration_by_lead(said, fell, lead)
+    assert len(cal["lines"]) == len(cal["leads"]) == 5
+    after = rain.expected_amount(said, cal, lead)
+    for h in (6, 150):
+        k = lead == h
+        assert abs(after[k].mean() / fell[k].mean() - 1) < 0.05
+    assert all(np.all(np.diff(ln["happened"]) >= 0) for ln in cal["lines"])
+    assert rain.expected_amount(np.array([1000.0]), cal, 6)[0] > 1000  # past the last point the last ratio carries on
+    assert rain.expected_amount(np.array([1.0]), cal, 240)[0] == rain.expected_amount(np.array([1.0]), cal, 168)[0]
+    one = rain.amount_calibration(said, fell)             # a model saved with a single line still reads
+    assert abs(rain.expected_amount(said, one).mean() / fell.mean() - 1) < 0.05
+    assert rain.expected_amount(said, None) is said
+    t = rain.amount_totals(said, fell, fell, rng.integers(0, 5000, 80000), lead)
+    assert abs(t["after"] / t["fellIn"] - 1) < 0.05 and set(t["byLead"]) == {b[2] for b in rain.LEAD_BUCKETS}
