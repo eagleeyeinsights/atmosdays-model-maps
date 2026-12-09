@@ -243,10 +243,10 @@ def _whole_run(run, pa, log):
         every = expected_amount(np.maximum(ab.predict(Xh), 0) ** 2, amount_cal, h) / 25.4
         pop[blank], every[blank] = np.nan, np.nan
         pop, every = np.clip(smooth(pop, ny, nx), 0, 100), smooth(every, ny, nx)
-        # A 6-hour map draws nothing where rain is unlikely; the running totals keep those small
-        # amounts, since over a week they add up to rain that does fall.
+        # Nothing is drawn where rain is unlikely, on the 6-hour maps and in the running total: keeping
+        # those small amounts painted a trace of rain over every dry region by the end of the week.
         amt = np.where(pop < MIN_CHANCE, 0.0, every)
-        total = total + np.nan_to_num(every)
+        total = total + np.nan_to_num(amt)
         out[h] = {"pop": pop, "rain": amt, "total": np.where(np.isfinite(amt), total, np.nan)}
         k = kinds.get(h) or {}
         if "p_snow" in k and "slr" in k:

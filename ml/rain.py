@@ -161,6 +161,9 @@ def calibrated(p, cal):
 SHOW_CHANCE = 0.15  # under this chance no amount is given at all
 
 
+TAIL = [0.97, 0.985, 0.995, 0.999]
+
+
 def amount_calibration(shown_mm, y, bins=16):
     """Points (said, happened), in mm, that turn the trees' amount into the amount to expect.
 
@@ -172,7 +175,8 @@ def amount_calibration(shown_mm, y, bins=16):
     s = shown_mm > 0
     if s.sum() < 200 * bins:
         return None
-    edges = np.unique(np.quantile(shown_mm[s], np.linspace(0, 1, bins + 1)))
+    # equal-sized bands, plus narrow ones at the heavy end, where the maps need it most
+    edges = np.unique(np.quantile(shown_mm[s], np.concatenate([np.linspace(0, 1, bins + 1), TAIL])))
     said, hap = [0.0], [0.0]
     for a, b in zip(edges[:-1], edges[1:]):
         k = s & (shown_mm >= a) & (shown_mm <= b)
@@ -233,7 +237,9 @@ def amount_totals(raw_mm, y, nbm_mm, init, lead):
         m = (lead >= a) & (lead <= z)
         if m.sum():
             by[lab] = {"fellIn": avg(y[m]), "before": avg(raw_mm[m]), "after": avg(after[m]), "nbm": avg(nbm_mm[m])}
-    return {"fellIn": avg(y), "before": avg(raw_mm), "after": avg(after), "nbm": avg(nbm_mm),
+    heavy = after >= 12.7  # where we say half an inch or more in 6 hours: said against fell
+    big = {"rows": int(heavy.sum()), "saidIn": avg(after[heavy]), "fellIn": avg(y[heavy])} if heavy.sum() else None
+    return {"fellIn": avg(y), "before": avg(raw_mm), "after": avg(after), "nbm": avg(nbm_mm), "halfInchOrMore": big,
             "rmseIn": {"before": rm(raw_mm - y), "after": rm(after - y), "nbm": rm(nbm_mm - y)}, "byLead": by}
 
 
