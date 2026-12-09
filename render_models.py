@@ -2524,7 +2524,8 @@ MODELS = {
 from ml import mix_grid  # noqa: E402
 
 MODELS["atmosai"] = {"name": "AtmosDays AI", "latest": mix_grid.latest, "fields": mix_grid.fields, "draw": mix_grid.draw,
-                     "area": "conus", "hours": mix_grid.HOURS, "maps": mix_grid.MAPS, "points": True,
+                     "area": "conus", "hours": mix_grid.RUN_HOURS, "maps": mix_grid.MAPS, "points": True,
+                     "points_hours": mix_grid.HOURS,  # the spot numbers stay 6-hourly; hours 1-48 add hourly storm maps
                      "points_writer": mix_grid.points_bytes, "points_spec": mix_grid.GRID, "points_name": "mix",
                      "plan": "weatherplus", "credit": mix_grid.CREDIT, "note": mix_grid.NOTE}
 for _spec in MODELS.values():
@@ -2647,7 +2648,7 @@ def main():
             print(f"{model}: {len(done)} hours in {time.time() - t0:.0f}s", flush=True)
             point_info = None
             if points:
-                ph = spec["hours"]
+                ph = spec.get("points_hours", spec["hours"])
                 data = spec["points_writer"](points, ph) if spec.get("points_writer") else points_bytes(points, ph)
                 key = f"{model}/{run}/{spec.get('points_name', 'wind')}/points.bin"
                 if a.out:

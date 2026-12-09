@@ -16,6 +16,7 @@ import concurrent.futures as cf
 import datetime as dt
 import json
 import os
+import threading
 
 import numpy as np
 
@@ -26,13 +27,22 @@ MODEL_DIR = os.environ.get("AI_MIX_MODELS", "ml-models")
 HRRR_HOURS = [h for h in LEADS if h <= 48]
 SMOOTH_CELLS = 1.0   # soften the trees' lat/lon steps over ~10 km
 MIN_CHANCE = 15      # below this chance no amount is drawn
+DETAIL_CELLS = 4.0   # storm detail keeps our amounts over about 25 miles and HRRR's shapes inside that
+DETAIL_DOWN, DETAIL_UP = 3.0, 2.0  # HRRR's rain is cut to a third at most and doubled at most
 
 _model = {}
 _runs = {}
+_run_lock = threading.Lock()
+_model_lock = threading.Lock()
 
 
 def load_model():
     """(features, chance trees, amount trees, passes) or None when not trained yet."""
+    with _model_lock:  # several hours ask at once; the others must wait for the file, not see "none"
+        return _load_model()
+
+
+def _load_model():
     if "m" not in _model:
         _model["m"] = None
         try:
@@ -160,11 +170,32 @@ def smooth(v, ny, nx):
         return np.where(ok & (den > 0.05), num / den, np.nan)
 
 
+def detail(ours, hrrr, ny, nx):
+    """How to turn HRRR's 6-hour rain into ours while keeping its storm shapes: (scale, extra), both
+    (ny, nx). Averaged over about 25 miles, HRRR x scale + extra is our amount; inside that the
+    lines and cells stay where HRRR puts them. scale is blank where HRRR has no data."""
+    from scipy.ndimage import gaussian_filter
+    ok = np.isfinite(ours) & np.isfinite(hrrr)
+    den = np.maximum(gaussian_filter(ok.astype(float), DETAIL_CELLS, mode="nearest"), 1e-6)
+    a = gaussian_filter(np.where(ok, ours, 0.0), DETAIL_CELLS, mode="nearest") / den
+    b = gaussian_filter(np.where(ok, hrrr, 0.0), DETAIL_CELLS, mode="nearest") / den
+    scale = np.clip((a + 0.005) / (b + 0.005), 1 / DETAIL_DOWN, DETAIL_UP)
+    extra = np.maximum(a - b * scale, 0.0)  # we expect rain where HRRR is nearly dry: kept, without detail
+    extra = np.where(extra < 0.01, 0.0, extra)
+    return np.where(ok, scale, np.nan).reshape(ny, nx), np.where(ok, extra, np.nan).reshape(ny, nx)
+
+
 def whole_run(run, pa, log=print):
-    """{hour: {"pop": % (ny, nx), "rain": inches in 6 hours, "total": inches since the run began}}, kept per run."""
-    if run in _runs:
+    """{hour: {"pop": % (ny, nx), "rain": inches in 6 hours, "total": inches since the run began}}, kept per run.
+    The first 48 hours also carry "scale" and "extra" (see detail) for the storm-detail maps."""
+    with _run_lock:  # the map job asks from several hours at once: work it out once
+        if run not in _runs:
+            _runs.clear()
+            _runs[run] = _whole_run(run, pa, log)
         return _runs[run]
-    _runs.clear()
+
+
+def _whole_run(run, pa, log):
     from ml.rain import F, FEATURES, calibrated, features
     feats, cb, ab, _, cal = load_model()
     if list(feats) != list(FEATURES):
@@ -174,6 +205,7 @@ def whole_run(run, pa, log=print):
     A = gather(run, pa, log)
     init = int(dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc).timestamp() // 3600)
     X = features(A, [init], lat.ravel(), lon.ravel())
+    hrrr6 = {h: A[0, LEADS.index(h), :, C["hrrr_p6"]].astype(float).reshape(ny, nx) / 25.4 for h in HRRR_HOURS}
     del A
     n = ny * nx
     out, total = {}, np.zeros((ny, nx))
@@ -187,5 +219,6 @@ def whole_run(run, pa, log=print):
         amt = np.where(pop < MIN_CHANCE, 0.0, amt)
         total = total + np.nan_to_num(amt)
         out[h] = {"pop": pop, "rain": amt, "total": np.where(np.isfinite(amt), total, np.nan)}
-    _runs[run] = out
+        if h in hrrr6 and np.isfinite(hrrr6[h]).mean() > 0.5:
+            out[h]["scale"], out[h]["extra"] = detail(amt, hrrr6[h], ny, nx)
     return out
