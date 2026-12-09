@@ -92,8 +92,9 @@ def load(data, lats, lons, every=1, log=print, keep=KEEP):
     truth = {}
     for p in sorted(glob.glob(os.path.join(data, "truth-*.npz"))):
         z = np.load(p)
+        rain_mm = np.ascontiguousarray(z["T"][:, :, TC["p6"]])  # a copy of the one column: slices would hold every file whole
         for i, h in enumerate(z["hours"]):
-            truth[int(h)] = z["T"][i, :, TC["p6"]]
+            truth[int(h)] = rain_mm[i]
     Xs, ys, nb, nc, ini, lead, place = [], [], [], [], [], [], []
     for p in sorted(glob.glob(os.path.join(data, "s2-*.npz"))):
         z = np.load(p)
