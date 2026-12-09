@@ -151,8 +151,18 @@ def site_locks_it():
         return False
 
 
+IFS_WAIT_HOURS = 10  # ECMWF's main model usually lands 7-8 hours after the run time
+
+
+def waits_for_ifs(now, run_time):
+    """The rain trees read ECMWF's main model (IFS), which arrives last. A run is held until it is
+    there, so the rain isn't drawn from four sources when a fifth is an hour away; after
+    IFS_WAIT_HOURS the run goes ahead without it (the trees learned to work with a source missing)."""
+    return now - run_time < dt.timedelta(hours=IFS_WAIT_HOURS)
+
+
 def latest(now):
-    """Newest 00Z/12Z run that the GFS, AIFS and NBM all have out to 7 days."""
+    """Newest 00Z/12Z run that the GFS, AIFS, NBM and (see waits_for_ifs) ECMWF's IFS all have out to 7 days."""
     from render_models import ec_exists, ec_url, exists, gfs_url, nbm_url
     if not load_models():
         print("atmosai: the mix isn't trained yet (no model files); skipping")
@@ -165,7 +175,8 @@ def latest(now):
     for _ in range(3):
         run = t.strftime("%Y%m%d%H")
         if (exists(gfs_url(run, HOURS[-1]) + ".idx") and exists(nbm_url(run, HOURS[-1]) + ".idx")
-                and ec_exists(ec_url(run, HOURS[-1], "aifs-single") + ".index")):
+                and ec_exists(ec_url(run, HOURS[-1], "aifs-single") + ".index")
+                and (not waits_for_ifs(now, t) or ec_exists(ec_url(run, HOURS[-1], "ifs") + ".index"))):
             return run
         t -= dt.timedelta(hours=12)
     return None

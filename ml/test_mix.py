@@ -66,3 +66,11 @@ class MixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_runs_wait_for_ecmwf_main_model():
+    import datetime as dt
+    from ml import mix_grid
+    run = dt.datetime(2026, 12, 9, 0, tzinfo=dt.timezone.utc)
+    assert mix_grid.waits_for_ifs(run + dt.timedelta(hours=6), run)
+    assert not mix_grid.waits_for_ifs(run + dt.timedelta(hours=10), run)
