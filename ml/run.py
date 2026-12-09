@@ -14,6 +14,7 @@
   python -m ml.run s2build --data DIR [--max-minutes N] [--release TAG] [--part I --parts N]
       Collects the stage 2 history (rain, gusts, cloud, pressure; see ml/stage2.py).
   python -m ml.run raintrain --data DIR --out FILE
+  python -m ml.run gctrain --data DIR --out FILE     (wind gusts and cloud cover, ml/gustcloud.py)
       Trains rain chance and amount (ml/rain.py) from the stage 2 history.
   python -m ml.run mixtrain --data DIR --model FILE --out FILE [--partial]
       Trains the mix (needs the place-learning model FILE for its GFS correction).
@@ -283,6 +284,13 @@ def s2build(a):
             f.write(str(left))
 
 
+def gctrain(a):
+    """Train AtmosDays AI gusts and cloud cover (ml/gustcloud.py) from the stage 2 history in DIR."""
+    from ml.gustcloud import train as gc_train
+    stations = load_stations(os.path.join(a.data, "stations.json"), dt.date.today())
+    gc_train(a.data, stations, a.out, every=a.every, log=lambda m: print(m, flush=True))
+
+
 def raintrain(a):
     """Train AtmosDays AI rain (ml/rain.py) from the stage 2 history in DIR."""
     from ml.rain import train as rain_train
@@ -328,8 +336,12 @@ def main():
     rt.add_argument("--data", required=True)
     rt.add_argument("--out", required=True)
     rt.add_argument("--every", type=int, default=1, help="use every Nth run of each month (a quick trial)")
+    gt = sub.add_parser("gctrain")
+    gt.add_argument("--data", required=True)
+    gt.add_argument("--out", required=True)
+    gt.add_argument("--every", type=int, default=1, help="use every Nth run of each month (a quick trial)")
     a = p.parse_args()
-    {"raintrain": raintrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"raintrain": raintrain, "gctrain": gctrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":
