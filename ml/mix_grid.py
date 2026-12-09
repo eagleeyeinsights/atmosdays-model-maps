@@ -23,31 +23,43 @@ import datetime as dt
 import json
 import math
 import os
+import threading
 
 import numpy as np
 
 MODEL_DIR = os.environ.get("AI_MIX_MODELS", "ml-models")
 HOURS = list(range(6, 169, 6))
+# The storm-detail maps (ml/storm_grid.py) are hourly for the 48 hours HRRR covers; everything else is 6-hourly.
+RUN_HOURS = sorted(set(range(1, 49)) | set(HOURS))
 # The website reads one spot's numbers with one small read: [cell][field][hour], one byte each.
 GRID = {"west": -126.0, "south": 21.5, "step": 0.1, "nx": 600, "ny": 290,
-        "fields": ["t", "td", "ws", "pop", "rain"], "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0},
+        "fields": ["t", "td", "ws", "pop", "rain", "wx"], "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0, "wx": 0},
         "scales": {"rain": 100},  # rain is stored in hundredths of an inch (6 hours ending at each hour)
-        "missing": 255, "units": {"t": "F", "td": "F", "ws": "mph", "pop": "%", "rain": "in"}}
+        # wx (first 48 hours): what falls in the 6 hours: 0 nothing, 1 rain, 2 snow, 3 sleet, 4 freezing rain, +8 with lightning
+        "missing": 255, "units": {"t": "F", "td": "F", "ws": "mph", "pop": "%", "rain": "in", "wx": "code"}}
 CREDIT = "Contains ECMWF AIFS and IFS data, © ECMWF, CC BY 4.0. NOAA GFS, NBM and HRRR."
 NOTE = ("AtmosDays AI: our own forecast, mixed from NOAA's GFS (corrected by our model), ECMWF's AI model "
         "and NOAA's National Blend by trees that learned from 2024-2026 forecasts at 406 airports. "
         "Rain chance and amount come from a second set of trees that also read ECMWF's main model and "
-        "NOAA's HRRR, tested against NOAA's blend at 1,900 places. For storms and the upper air pick another model.")
+        "NOAA's HRRR, tested against NOAA's blend at 1,900 places. For the first 48 hours the hourly maps take each "
+        "storm's shape, the rain, snow or ice type and the lightning (black outline) from the HRRR and the amounts from "
+        "our trees; after that no model can place single storms, so the rain maps turn smooth. For the upper air pick another model.")
 # (The ECMWF credit goes with the model's "credit"; the website and app show it under the maps.)
-MAPS = ["temp", "feels", "dew", "wind", "pop6", "rain6", "qpf"]
+MAPS = ["ptype", "rain1", "temp", "feels", "dew", "wind", "pop6", "rain6", "qpf"]
 NEEDS = {"temp": ["t_f"], "dew": ["td_f"], "wind": ["ws_mph"], "feels": ["t_f", "td_f", "ws_mph"]}
-RAIN_MAPS = {"pop6": "chance", "rain6": "amount", "qpf": "amount"}  # map -> which rain test it needs
+RAIN_MAPS = {"pop6": "chance", "rain6": "amount", "qpf": "amount", "ptype": "amount", "rain1": "amount"}  # map -> which rain test it needs
 
 _models = {}
+_models_lock = threading.Lock()
 
 
 def load_models():
     """(place-learning native trees, mix native trees, passes) or None when not trained yet."""
+    with _models_lock:  # several hours ask at once; the others must wait for the files, not see "none"
+        return _load_models()
+
+
+def _load_models():
     if "m" not in _models:
         _models["m"] = None
         try:
@@ -255,29 +267,90 @@ def to_pixels(grid, ar):
     return v
 
 
+def cell_pixels(ar):
+    """The map pixel (row, col) at the middle of every grid cell, for reading pixel fields back onto the grid."""
+    lats = GRID["south"] + np.arange(GRID["ny"]) * GRID["step"]
+    lons = GRID["west"] + np.arange(GRID["nx"]) * GRID["step"]
+    rows = np.clip(np.searchsorted(-ar.lats, -lats), 0, len(ar.lats) - 1)  # the pictures run north to south
+    cols = np.clip(np.rint((lons - ar.lons[0]) / (ar.lons[1] - ar.lons[0])).astype(int), 0, len(ar.lons) - 1)
+    return np.meshgrid(rows, cols, indexing="ij")
+
+
 def fields(run, h):
-    g = mixed(run, h)
-    from ml import rain_grid
-    if rain_grid.shown()["chance"]:
+    """One hour's numbers. The 6-hourly hours carry the mix and the rain trees; hours 1-48 also carry
+    the storm detail (h not in HOURS: only that)."""
+    from render_models import area
+    from ml import rain_grid, storm_grid
+    g = mixed(run, h) if h in HOURS else {}
+    out, rain, show = {}, None, rain_grid.shown()
+    if show["chance"]:
         try:
-            r = rain_grid.whole_run(run, grid_area())[h]
-            g["pop"] = r["pop"]
-            if rain_grid.shown()["amount"]:
-                g["rain"], g["total"] = r["rain"], r["total"]
+            rain = rain_grid.whole_run(run, grid_area())
+            if h in HOURS:
+                g["pop"] = rain[h]["pop"]
+                if show["amount"]:
+                    g["rain"], g["total"] = rain[h]["rain"], rain[h]["total"]
         except Exception as e:  # noqa: BLE001  rain can't stop the temperature maps
             print(f"  atmosai {run} +{h}h: no rain ({e!r})", flush=True)
-    return {**g, "pts": g}
+    if rain and show["amount"]:
+        ar = area("conus")
+        try:
+            if h in storm_grid.HOURLY:
+                out["storm"] = storm_grid.hour(run, h, rain, ar, to_pixels)
+            if h in HOURS:
+                out["rain_px"] = storm_grid.six(run, h, rain, ar, to_pixels) if h <= storm_grid.HOURLY[-1] else None
+                out["total_px"] = storm_grid.total(run, h, rain, ar, to_pixels)
+                if h <= storm_grid.HOURLY[-1]:
+                    g["wx"] = storm_grid.spot_codes(run, h, rain, ar, to_pixels, *cell_pixels(ar))
+        except Exception as e:  # noqa: BLE001  the smooth rain maps are drawn instead
+            print(f"  atmosai {run} +{h}h: no storm detail ({e!r})", flush=True)
+    return {**g, **out, "pts": g if h in HOURS else None}
+
+
+def detailed(px, smooth_grid, ar):
+    """The storm-detail field where there is one, the smooth one elsewhere (outside HRRR, missing hours)."""
+    smooth_px = to_pixels(smooth_grid, ar) if smooth_grid is not None else None
+    if px is None:
+        return smooth_px
+    if smooth_px is None:
+        return px
+    # Fade from one to the other over about 50 miles at HRRR's edge (it stops offshore and in
+    # Canada and Mexico), so the map has no straight seam there.
+    from scipy.ndimage import gaussian_filter
+    have = np.isfinite(px)
+    w = np.clip(gaussian_filter(have.astype(np.float32), 12, mode="nearest") * 2 - 1, 0, 1)
+    w = np.where(have, w, 0.0)
+    return np.where(np.isfinite(smooth_px), np.nan_to_num(px) * w + smooth_px * (1 - w), np.where(have, px, np.nan))
+
+
+def type_pic(ar, storm):
+    """What is falling and how hard this hour, with a black outline around lightning."""
+    from render_models import picture, ptype_rgba
+    from ml.storm_grid import LIGHTNING
+    if storm.get("ptype") is None:
+        return picture(ar, None)
+    lt = storm.get("ltng")
+    lines = [(lt, [LIGHTNING], "#111827", 1.1, False, False)] if lt is not None and np.nanmax(lt) >= LIGHTNING else None
+    return picture(ar, ptype_rgba(storm["ptype"], storm["rate"]), lines, sharp=True)
 
 
 def draw(f, h):
     from render_models import area, colorize, fill, picture, temp_pic
     ar = area("conus")
-    t, td, ws = (to_pixels(f[k], ar) for k in ("t", "td", "ws"))
-    out = {"temp": temp_pic(ar, t), "dew": picture(ar, fill(td, "dew")), "wind": picture(ar, colorize(ws, "wind")),
-           "feels": temp_pic(ar, feels_like(t, td, ws))}
-    for name, key, legend in (("pop6", "pop", "chance"), ("rain6", "rain", "rain6"), ("qpf", "total", "qpf")):
-        if f.get(key) is not None:
-            out[name] = picture(ar, fill(to_pixels(f[key], ar), legend))
+    out = {}
+    if f.get("t") is not None:
+        t, td, ws = (to_pixels(f[k], ar) for k in ("t", "td", "ws"))
+        out = {"temp": temp_pic(ar, t), "dew": picture(ar, fill(td, "dew")), "wind": picture(ar, colorize(ws, "wind")),
+               "feels": temp_pic(ar, feels_like(t, td, ws))}
+    if f.get("pop") is not None:
+        out["pop6"] = picture(ar, fill(to_pixels(f["pop"], ar), "chance"))
+    for name, px, key, legend in (("rain6", "rain_px", "rain", "rain6"), ("qpf", "total_px", "total", "qpf")):
+        v = detailed(f.get(px), f.get(key), ar)
+        if v is not None:
+            out[name] = picture(ar, fill(v, legend))
+    if f.get("storm"):
+        out["rain1"] = picture(ar, fill(f["storm"]["rate"], "rain1"))
+        out["ptype"] = type_pic(ar, f["storm"])
     keep = set(shown_maps())
     return {k: v for k, v in out.items() if k in keep}
 

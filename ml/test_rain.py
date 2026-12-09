@@ -50,3 +50,40 @@ class RainTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_detail_keeps_our_amount_and_hrrr_shape():
+    import numpy as np
+    from ml import rain_grid
+    ny, nx = 60, 80
+    ours = np.full((ny, nx), 0.2)                 # smooth: 0.2 inch everywhere
+    hrrr = np.zeros((ny, nx)); hrrr[:, ::4] = 1.6  # HRRR: narrow lines, twice our amount on average
+    scale, extra = rain_grid.detail(ours, hrrr, ny, nx)
+    mid = (slice(20, 40), slice(20, 60))
+    new = hrrr * scale + extra
+    assert abs(new[mid].mean() - 0.2) < 0.02       # our amount over the area
+    assert new[mid].max() > 0.6 and new[mid].min() < 0.05  # HRRR's lines survive
+    # HRRR dry where we expect rain: the amount is kept, without detail
+    scale, extra = rain_grid.detail(ours, np.zeros((ny, nx)), ny, nx)
+    assert abs(extra[mid].mean() - 0.2) < 0.02
+    # No HRRR data: no scale
+    scale, _ = rain_grid.detail(ours, np.full((ny, nx), np.nan), ny, nx)
+    assert np.isnan(scale).all()
+
+
+def test_storm_blocks_and_codes():
+    import numpy as np
+    from ml import mix_grid, storm_grid
+    assert [storm_grid.block(h) for h in (1, 6, 7, 12, 48)] == [6, 6, 12, 12, 48]
+    assert mix_grid.RUN_HOURS[:3] == [1, 2, 3] and mix_grid.RUN_HOURS[-1] == 168 and 49 not in mix_grid.RUN_HOURS
+    rate = np.zeros((4, 4), np.float32); rate[0, 0] = 0.2; rate[1, 1] = 0.005; rate[2, 2] = 0.3
+    ptype = np.full((4, 4), np.nan); ptype[0, 0] = 1; ptype[1, 1] = 2; ptype[2, 2] = 2
+    lt = np.zeros((4, 4)); lt[0, 0] = 0.5
+    for h in range(1, 7):
+        storm_grid._once("t", ("hour", h), lambda: {"rate": rate, "ptype": ptype, "ltng": lt if h == 3 else None})
+    rows, cols = np.meshgrid(np.arange(4), np.arange(4), indexing="ij")
+    storm_grid.near = lambda m, px=3: m
+    c = storm_grid.spot_codes("t", 6, {}, None, None, rows, cols)
+    assert c[0, 0] == 9 and c[1, 1] == 0 and c[2, 2] == 2 and c[3, 3] == 0
+    data = mix_grid.points_bytes({6: {"wx": np.full((mix_grid.GRID["ny"], mix_grid.GRID["nx"]), 9.0)}})
+    assert mix_grid.read_point(data, 35.0, -97.0)["wx"][0] == 9
