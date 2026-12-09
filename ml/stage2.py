@@ -108,7 +108,7 @@ def pooled(fn, leads, workers):
     return out
 
 
-def gfs_run(day, lats, lons):
+def gfs_run(day, lats, lons, hh="00"):
     ymd = day.strftime("%Y%m%d")
 
     def one(h):
@@ -124,7 +124,7 @@ def gfs_run(day, lats, lons):
                 "mslp": lambda v, l, f, r: v == "PRMSL",
                 "p6": lambda v, l, f, r: v == "APCP" and f == acc}
         try:
-            url = f"{GFS}/gfs.{ymd}/00/atmos/gfs.t00z.pgrb2.0p25.f{h:03d}"
+            url = f"{GFS}/gfs.{ymd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{h:03d}"
             spans = idx_spans(get(url + ".idx").decode(), want)
             g = {k: sample(decode(v), lats, lons) for k, v in ranges_get(url, dict(spans)).items()}
         except Exception:  # noqa: BLE001  a missing hour is left out
@@ -236,10 +236,12 @@ def ec_message(msg, lats, lons):
     return sample_any(msg, lats, lons), units
 
 
-def ec_run(run, lats, lons, src, workers=3):
-    """One ECMWF run (src "ifs", "aifs" or "aifs-single") from the AWS copy, which keeps the history."""
-    def fetch(path, headers=None):
+def ec_run(run, lats, lons, src, workers=3, fetch=None):
+    """One ECMWF run (src "ifs", "aifs" or "aifs-single") from the AWS copy, which keeps the history
+    (or through `fetch`, for a fresh run that the faster copies still hold)."""
+    def aws(path, headers=None):
         return get(ECMWF_AWS + path, headers, tries=6)
+    fetch = fetch or aws
 
     def one(h):
         path = f"/{run[:8]}/{run[8:]}z/{src}/0p25/oper/{run}0000-{h}h-oper-fc"
@@ -283,12 +285,12 @@ def ec_run(run, lats, lons, src, workers=3):
     return out
 
 
-def run_block(day, lats, lons, log=print):
-    """A[lead, place, COLS] for one 00Z run."""
-    run = day.strftime("%Y%m%d") + "00"
-    jobs = {"gfs": lambda: gfs_run(day, lats, lons), "nbm": lambda: nbm_run(run, lats, lons),
-            "hrrr": lambda: hrrr_run(run, lats, lons), "aifs": lambda: ec_run(run, lats, lons, aifs_src(day)),
-            "ifs": lambda: ec_run(run, lats, lons, "ifs")}
+def run_block(day, lats, lons, log=print, hh="00", ec_fetch=None):
+    """A[lead, place, COLS] for one run (the history is all 00Z; the maps also read 12Z runs)."""
+    run = day.strftime("%Y%m%d") + hh
+    jobs = {"gfs": lambda: gfs_run(day, lats, lons, hh), "nbm": lambda: nbm_run(run, lats, lons),
+            "hrrr": lambda: hrrr_run(run, lats, lons), "aifs": lambda: ec_run(run, lats, lons, aifs_src(day), fetch=ec_fetch),
+            "ifs": lambda: ec_run(run, lats, lons, "ifs", fetch=ec_fetch)}
     got = {}
     with cf.ThreadPoolExecutor(max_workers=5) as pool:
         futs = {s: pool.submit(f) for s, f in jobs.items()}
