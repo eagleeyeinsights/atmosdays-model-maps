@@ -82,8 +82,13 @@ def features(A, init_h, lats, lons):
     return X.reshape(-1, len(FEATURES))
 
 
-def load(data, lats, lons, every=1, log=print):
-    """X, rain that fell (mm), NBM's amount (mm) and chance (%), run hour, lead, place for every stored run."""
+KEEP = 0.4   # the share of rows kept, picked at random: the whole history doesn't fit a free runner's memory
+
+
+def load(data, lats, lons, every=1, log=print, keep=KEEP):
+    """X, rain that fell (mm), NBM's amount (mm) and chance (%), run hour, lead, place for a random
+    share of the stored rows (the same share every time)."""
+    rng = np.random.default_rng(20261208)
     truth = {}
     for p in sorted(glob.glob(os.path.join(data, "truth-*.npz"))):
         z = np.load(p)
@@ -102,13 +107,16 @@ def load(data, lats, lons, every=1, log=print):
                 t = truth.get(int(init_h[r]) + h)
                 if t is not None:
                     y[r, li] = t
-        Xs.append(features(A, init_h, lats, lons))
-        ys.append(y.reshape(-1))
-        nb.append(A[..., C["nbm_p6"]].reshape(-1))
-        nc.append(A[..., C["nbm_pop6"]].reshape(-1))
-        ini.append(np.repeat(init_h, nl * npl))
-        lead.append(np.tile(np.repeat(np.array(LEADS), npl), nr))
-        place.append(np.tile(np.arange(npl), nr * nl))
+        k = rng.random(nr * nl * npl) < keep
+        k &= np.isfinite(y.reshape(-1))
+        Xs.append(features(A, init_h, lats, lons)[k])
+        ys.append(y.reshape(-1)[k])
+        nb.append(A[..., C["nbm_p6"]].reshape(-1)[k])
+        nc.append(A[..., C["nbm_pop6"]].reshape(-1)[k])
+        ini.append(np.repeat(init_h, nl * npl)[k])
+        lead.append(np.tile(np.repeat(np.array(LEADS), npl), nr)[k].astype(np.int16))
+        place.append(np.tile(np.arange(npl), nr * nl)[k].astype(np.int16))
+        del A, z
         log(f"  {os.path.basename(p)}: {nr} runs")
     return (np.concatenate(Xs), np.concatenate(ys), np.concatenate(nb), np.concatenate(nc),
             np.concatenate(ini), np.concatenate(lead), np.concatenate(place))
