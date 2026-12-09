@@ -36,6 +36,18 @@ class MixTests(unittest.TestCase):
         self.assertEqual(got["td"], [-25, None])
         self.assertEqual(got["ws"], [None, None])
 
+    def test_rain_points_keep_hundredths_and_cap_at_the_top(self):
+        g = mix_grid.GRID
+        t = np.full((g["ny"], g["nx"]), 40.0)
+        rain = np.zeros_like(t)
+        rain[10, 20], rain[10, 21] = 0.37, 4.0
+        data = mix_grid.points_bytes({6: {"t": t, "td": t, "ws": t, "pop": np.full_like(t, 65.0), "rain": rain}}, [6])
+        at = lambda c: mix_grid.read_point(data, g["south"] + 10 * g["step"], g["west"] + c * g["step"], [6])  # noqa: E731
+        self.assertEqual(at(20)["pop"], [65])
+        self.assertEqual(at(20)["rain"], [0.37])
+        self.assertEqual(at(21)["rain"], [2.54])
+        self.assertEqual(at(22)["rain"], [0.0])
+
     def test_no_training_run_shares_measured_hours_with_a_held_back_run(self):
         inits = np.arange(19700, 20500) * 24  # every 00Z run over two years
         test, gap = is_test(inits), near_test(inits)
