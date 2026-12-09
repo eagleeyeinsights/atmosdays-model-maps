@@ -38,6 +38,15 @@ class RainTests(unittest.TestCase):
         self.assertAlmostEqual(rain.brier(p, wet), 0.16)
         self.assertEqual(rain.reliability(p, wet)[0]["happened"], 20.0)
 
+    def test_calibration_pulls_overconfident_chances_down(self):
+        rng = np.random.default_rng(1)
+        said = rng.random(40000)
+        wet = (rng.random(40000) < said * 0.9).astype(float)   # it rains a bit less often than said
+        cal = rain.calibration(said, wet)
+        self.assertTrue(all(b >= a for a, b in zip(cal["happened"], cal["happened"][1:])))
+        self.assertAlmostEqual(float(rain.calibrated(np.array([0.6]), cal)[0]), 0.54, delta=0.03)
+        self.assertEqual(float(rain.calibrated(np.array([0.6]), None)[0]), 0.6)
+
 
 if __name__ == "__main__":
     unittest.main()

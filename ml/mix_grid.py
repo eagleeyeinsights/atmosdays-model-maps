@@ -30,15 +30,18 @@ MODEL_DIR = os.environ.get("AI_MIX_MODELS", "ml-models")
 HOURS = list(range(6, 169, 6))
 # The website reads one spot's numbers with one small read: [cell][field][hour], one byte each.
 GRID = {"west": -126.0, "south": 21.5, "step": 0.1, "nx": 600, "ny": 290,
-        "fields": ["t", "td", "ws"], "offsets": {"t": 80, "td": 80, "ws": 0}, "missing": 255,
-        "units": {"t": "F", "td": "F", "ws": "mph"}}
-CREDIT = "Contains ECMWF AIFS data, © ECMWF, CC BY 4.0. NOAA GFS and NBM."
+        "fields": ["t", "td", "ws", "pop", "rain"], "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0},
+        "scales": {"rain": 100},  # rain is stored in hundredths of an inch (6 hours ending at each hour)
+        "missing": 255, "units": {"t": "F", "td": "F", "ws": "mph", "pop": "%", "rain": "in"}}
+CREDIT = "Contains ECMWF AIFS and IFS data, © ECMWF, CC BY 4.0. NOAA GFS, NBM and HRRR."
 NOTE = ("AtmosDays AI: our own forecast, mixed from NOAA's GFS (corrected by our model), ECMWF's AI model "
         "and NOAA's National Blend by trees that learned from 2024-2026 forecasts at 406 airports. "
-        "Temperature, dew point and wind only for now; for rain, storms and the upper air pick another model.")
+        "Rain chance and amount come from a second set of trees that also read ECMWF's main model and "
+        "NOAA's HRRR, tested against NOAA's blend at 1,900 places. For storms and the upper air pick another model.")
 # (The ECMWF credit goes with the model's "credit"; the website and app show it under the maps.)
-MAPS = ["temp", "feels", "dew", "wind"]
+MAPS = ["temp", "feels", "dew", "wind", "pop6", "rain6", "qpf"]
 NEEDS = {"temp": ["t_f"], "dew": ["td_f"], "wind": ["ws_mph"], "feels": ["t_f", "td_f", "ws_mph"]}
+RAIN_MAPS = {"pop6": "chance", "rain6": "amount", "qpf": "amount"}  # map -> which rain test it needs
 
 _models = {}
 
@@ -66,7 +69,9 @@ def shown_maps():
     if not m:
         return []
     passes = m[4]
-    return [k for k in MAPS if all(passes.get(t) for t in NEEDS[k])]
+    from ml import rain_grid
+    rain = rain_grid.shown()
+    return [k for k in MAPS if (rain[RAIN_MAPS[k]] if k in RAIN_MAPS else all(passes.get(t) for t in NEEDS[k]))]
 
 
 def grid_area():
@@ -252,6 +257,15 @@ def to_pixels(grid, ar):
 
 def fields(run, h):
     g = mixed(run, h)
+    from ml import rain_grid
+    if rain_grid.shown()["chance"]:
+        try:
+            r = rain_grid.whole_run(run, grid_area())[h]
+            g["pop"] = r["pop"]
+            if rain_grid.shown()["amount"]:
+                g["rain"], g["total"] = r["rain"], r["total"]
+        except Exception as e:  # noqa: BLE001  rain can't stop the temperature maps
+            print(f"  atmosai {run} +{h}h: no rain ({e!r})", flush=True)
     return {**g, "pts": g}
 
 
@@ -261,12 +275,16 @@ def draw(f, h):
     t, td, ws = (to_pixels(f[k], ar) for k in ("t", "td", "ws"))
     out = {"temp": temp_pic(ar, t), "dew": picture(ar, fill(td, "dew")), "wind": picture(ar, colorize(ws, "wind")),
            "feels": temp_pic(ar, feels_like(t, td, ws))}
+    for name, key, legend in (("pop6", "pop", "chance"), ("rain6", "rain", "rain6"), ("qpf", "total", "qpf")):
+        if f.get(key) is not None:
+            out[name] = picture(ar, fill(to_pixels(f[key], ar), legend))
     keep = set(shown_maps())
     return {k: v for k, v in out.items() if k in keep}
 
 
 def points_bytes(by_hour, hours=HOURS):
-    """[cell][field][hour], one byte each: °F + 80 for temperature and dew point, mph for wind; 255 = none."""
+    """[cell][field][hour], one byte each: °F + 80 for temperature and dew point, mph for wind, % for the
+    rain chance, hundredths of an inch for 6-hour rain (2.54 in and more is stored as 2.54); 255 = none."""
     ny, nx, nf, nh = GRID["ny"], GRID["nx"], len(GRID["fields"]), len(hours)
     out = np.full((ny, nx, nf, nh), GRID["missing"], dtype=np.uint8)
     for hi, h in enumerate(hours):
@@ -274,7 +292,12 @@ def points_bytes(by_hour, hours=HOURS):
         if not p:
             continue
         for fi, name in enumerate(GRID["fields"]):
-            q = np.rint(np.nan_to_num(p[name] + GRID["offsets"][name], nan=-1))
+            if p.get(name) is None:
+                continue
+            scale = GRID.get("scales", {}).get(name, 1)
+            q = np.rint(np.nan_to_num(p[name] * scale + GRID["offsets"][name], nan=-1))
+            if scale != 1:
+                q = np.minimum(q, 254)  # an amount off the top of the byte is the top, not missing
             q = np.where((q < 0) | (q > 254), -1, q)
             out[:, :, fi, hi] = np.where(q < 0, GRID["missing"], q).astype(np.uint8)
     return out.tobytes()
@@ -287,5 +310,7 @@ def read_point(data, lat, lon, hours=HOURS):
     nf, nh = len(GRID["fields"]), len(hours)
     off = (r * GRID["nx"] + c) * nf * nh
     cell = np.frombuffer(data[off:off + nf * nh], dtype=np.uint8).reshape(nf, nh)
-    return {name: [None if b == GRID["missing"] else int(b) - GRID["offsets"][name] for b in cell[fi]]
+    scales = GRID.get("scales", {})
+    return {name: [None if b == GRID["missing"] else (int(b) - GRID["offsets"][name]) / scales[name] if name in scales
+                   else int(b) - GRID["offsets"][name] for b in cell[fi]]
             for fi, name in enumerate(GRID["fields"])}

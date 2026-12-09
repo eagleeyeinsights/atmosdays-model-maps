@@ -138,6 +138,26 @@ def reliability(p, wet):
     return out
 
 
+def calibration(p, wet, bins=20):
+    """Points (said, happened) that straighten the chances: equal-sized bands of the held-back chances,
+    never going down, pinned at 0 and 1. The shipped chance is read through this line."""
+    order = np.argsort(p)
+    xs, ys = [0.0], [0.0]
+    for part in np.array_split(order, bins):
+        if len(part) >= 200:
+            xs.append(float(p[part].mean()))
+            ys.append(float(wet[part].mean()))
+    xs.append(1.0)
+    ys.append(1.0)
+    ys = np.maximum.accumulate(ys)
+    keep = [0] + [i for i in range(1, len(xs)) if xs[i] > xs[i - 1]]
+    return {"said": [round(xs[i], 4) for i in keep], "happened": [round(float(ys[i]), 4) for i in keep]}
+
+
+def calibrated(p, cal):
+    return np.interp(p, cal["said"], cal["happened"]) if cal else p
+
+
 def mae_in(a):
     return round(float(np.mean(np.abs(a))) / MM_IN, 4) if len(a) else None
 
@@ -209,6 +229,7 @@ def train(data, stations, out_path, every=1, log=print):
     sel = ok & test
     c, a = predict(cb, ab, X[sel], rounds)
     rep = score(c, a, y[sel], nbm_mm[sel], nbm_pop[sel], lead[sel])
+    cal = calibration(c, (y[sel] >= WET_MM).astype(np.float64))
     log(f"rain held back: chance {rep['chance']}, by lead " + json.dumps({k: (v['chance'], v['amountIn']) for k, v in rep['byLead'].items()}))
     # Places never learned from.
     cn, an, _ = fit(X, y, fitr & ~newp, None, rounds)
@@ -227,9 +248,10 @@ def train(data, stations, out_path, every=1, log=print):
              "trained": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "trainedThrough": last.isoformat(),
              "features": FEATURES, "wetLineIn": 0.01, "credit": ECMWF_CREDIT,
              "report": {"rows": int(ok.sum()), "from": first.isoformat(), "to": last.isoformat(), "heldBack": rep,
-                        "newPlaces": new, "byKind": kinds, "rounds": rounds, "passes": passes(rep)}}
+                        "newPlaces": new, "byKind": kinds, "rounds": rounds, "passes": passes(rep),
+                        "calibration": cal}}
     native = {"features": FEATURES, "chance": cf_.model_to_string(), "amount": af_.model_to_string(),
-              "trainedThrough": model["trainedThrough"], "passes": model["report"]["passes"]}
+              "trainedThrough": model["trainedThrough"], "passes": model["report"]["passes"], "calibration": cal}
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     with open(os.path.splitext(out_path)[0] + "-report.json", "w") as f:
         json.dump(model, f, indent=1)
