@@ -1,4 +1,5 @@
-"""AtmosDays AI gusts and cloud cover on a map: the trees of ml/gustcloud.py for the whole lower 48.
+"""AtmosDays AI gusts, cloud cover and sea-level pressure on a map: the trees of ml/gustcloud.py and
+ml/pressure.py for the whole lower 48.
 
 For one run the history collector itself (ml.stage2.run_block) reads every source at every cell of
 the 0.1 degree grid, so the maps are built from exactly the inputs the trees learned from. Each
@@ -40,10 +41,26 @@ def load_model():
         return _model["m"]
 
 
+def load_pressure():
+    """(features, trees) of the pressure model when it is trained and passed its test, else None."""
+    with _model_lock:
+        if "p" not in _model:
+            _model["p"] = None
+            try:
+                import lightgbm as lgb
+                with open(os.path.join(MODEL_DIR, "pressure-v1.native.json")) as f:
+                    m = json.load(f)
+                if m.get("passes"):
+                    _model["p"] = (m["features"], lgb.Booster(model_str=m["trees"]))
+            except FileNotFoundError:
+                pass
+        return _model["p"]
+
+
 def shown():
-    """{"gust": bool, "tcc": bool}: what passed its test."""
+    """{"gust": bool, "tcc": bool, "mslp": bool}: what passed its test."""
     m = load_model()
-    return {k: bool(m and m[2].get(k)) for k in ("gust", "tcc")}
+    return {**{k: bool(m and m[2].get(k)) for k in ("gust", "tcc")}, "mslp": bool(load_pressure())}
 
 
 def inputs(run, pa, log=print):
@@ -67,7 +84,7 @@ def whole_run(run, pa, log=print):
 def _whole_run(run, pa, log):
     from ml.gustcloud import F, FEATURES, features, predict
     from ml.mix_grid import smooth
-    feats, boosters, passes = load_model()
+    feats, boosters, passes = load_model() or (FEATURES, {}, {})
     if list(feats) != list(FEATURES):
         raise RuntimeError("the gust and cloud trees were trained on different inputs than this code builds; retrain")
     ny, nx = len(pa.lats), len(pa.lons)
@@ -75,6 +92,12 @@ def _whole_run(run, pa, log):
     A = inputs(run, pa, log)
     init = int(dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc).timestamp() // 3600)
     X = features(A, [init], lat.ravel(), lon.ravel())
+    pres = load_pressure()
+    if pres:
+        from ml import pressure
+        if list(pres[0]) != list(pressure.FEATURES):
+            raise RuntimeError("the pressure trees were trained on different inputs than this code builds; retrain")
+        XP = pressure.features(A, [init], lat.ravel(), lon.ravel())
     del A
     n, out = ny * nx, {}
     for li, h in enumerate(LEADS):
@@ -86,4 +109,9 @@ def _whole_run(run, pa, log):
             base = Xh[:, F[f"base_{k}"]]
             corr = smooth(predict(boosters[k], Xh, k) - base, ny, nx)  # soften the correction, not NBM's detail
             out[h][k] = np.clip(base + corr, lo, hi).reshape(ny, nx)
+        if pres:
+            Ph = XP[li * n:(li + 1) * n]
+            base = Ph[:, pressure.F["base"]]
+            p = base + smooth(pres[1].predict(Ph), ny, nx)
+            out[h]["mslp"] = np.where(Ph[:, pressure.F["n_src"]] >= 2, p, np.nan).reshape(ny, nx)
     return out

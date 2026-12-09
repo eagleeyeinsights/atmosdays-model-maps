@@ -69,7 +69,7 @@ jobs:
         run: |
           mkdir -p ml-models
           [ -n "$MODELS_UPLOAD_KEY" ] || exit 0
-          gh release download ml-data -R "$GITHUB_REPOSITORY" -D ml-models --clobber -p 'local-v1.native.json.enc' -p 'mix-v1.native.json.enc' -p 'rain-v1.native.json.enc' -p 'gustcloud-v1.native.json.enc' || true
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D ml-models --clobber -p 'local-v1.native.json.enc' -p 'mix-v1.native.json.enc' -p 'rain-v1.native.json.enc' -p 'gustcloud-v1.native.json.enc' -p 'pressure-v1.native.json.enc' || true
           for f in ml-models/*.enc; do
             [ -f "$f" ] || continue
             openssl enc -d -aes-256-cbc -pbkdf2 -pass env:MODELS_UPLOAD_KEY -in "$f" -out "${f%.enc}" || rm -f "${f%.enc}"
