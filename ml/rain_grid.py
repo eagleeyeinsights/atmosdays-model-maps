@@ -26,7 +26,7 @@ from ml.stage2 import C, COLS
 MODEL_DIR = os.environ.get("AI_MIX_MODELS", "ml-models")
 HRRR_HOURS = [h for h in LEADS if h <= 48]
 SMOOTH_CELLS = 1.0   # soften the trees' lat/lon steps over ~10 km
-MIN_CHANCE = 15      # below this chance no amount is drawn
+MIN_CHANCE = 15      # below this chance no amount is drawn (ml.rain.SHOW_CHANCE, in %)
 DETAIL_CELLS = 4.0   # storm detail keeps our amounts over about 25 miles and HRRR's shapes inside that
 DETAIL_DOWN, DETAIL_UP = 3.0, 2.0  # HRRR's rain is cut to a third at most and doubled at most
 
@@ -50,7 +50,7 @@ def _load_model():
             with open(os.path.join(MODEL_DIR, "rain-v1.native.json")) as f:
                 m = json.load(f)
             _model["m"] = (m["features"], lgb.Booster(model_str=m["chance"]), lgb.Booster(model_str=m["amount"]), m.get("passes") or {},
-                           m.get("calibration"))
+                           m.get("calibration"), m.get("amountCalibration"))
         except FileNotFoundError:
             pass
     return _model["m"]
@@ -84,7 +84,15 @@ def nbm_hour(run, h, pa):
     acc, now = f"{h - 6}-{h} hour acc fcst", f"{h} hour fcst"
     return _noaa(nbm_url(run, h), {"p6": lambda v, l, f, r: v == "APCP" and f == acc and r == "",
                                    "pop6": lambda v, l, f, r: v == "APCP" and f == acc and r.startswith("prob >0.254"),
-                                   "tcc": lambda v, l, f, r: v == "TCDC" and l == "surface" and f == now and r == ""}, pa)
+                                   "tcc": lambda v, l, f, r: v == "TCDC" and l == "surface" and f == now and r == "",
+                                   # what kind of precipitation (chance of each, %), thunder in the 6 hours (%), inches of snow per inch of water
+                                   "p_rain": lambda v, l, f, r: v == "PTYPE" and f == now and r.startswith("prob >=1 <2"),
+                                   "p_snow": lambda v, l, f, r: v == "PTYPE" and f == now and r.startswith("prob >=5 <7"),
+                                   "p_sleet": lambda v, l, f, r: v == "PTYPE" and f == now and r.startswith("prob >=8 <9"),
+                                   "p_ice": lambda v, l, f, r: v == "PTYPE" and f == now and r.startswith("prob >=3 <4"),
+                                   "tstm": lambda v, l, f, r: v == "TSTM" and f == acc,
+                                   "slr": lambda v, l, f, r: v == "SNOWLR" and f == now and r == "",
+                                   "asnow": lambda v, l, f, r: v == "ASNOW" and f == acc and r == ""}, pa)
 
 
 def hrrr_hour(run, h, pa):
@@ -157,7 +165,9 @@ def gather(run, pa, log=print):
                 if g.get(k) is not None and (k != "pop6" or s == "nbm"):
                     A[0, li, :, C[col]] = g[k]
     log(f"atmosai rain {run}: " + ", ".join(f"{s} {len(v)}" for s, v in got.items()) + " hours")
-    return A
+    kinds = {h: {k: g[k] for k in ("p_rain", "p_snow", "p_sleet", "p_ice", "tstm", "slr", "asnow") if g.get(k) is not None}
+             for h, g in got["nbm"].items()}
+    return A, kinds
 
 
 def smooth(v, ny, nx):
@@ -185,6 +195,22 @@ def detail(ours, hrrr, ny, nx):
     return np.where(ok, scale, np.nan).reshape(ny, nx), np.where(ok, extra, np.nan).reshape(ny, nx)
 
 
+THUNDER_CHANCE = 30  # NOAA's 6-hour thunderstorm chance (%) that puts "storms" on a day
+
+
+def kind_codes(pop, amt, k, ny, nx):
+    """What falls in the 6 hours, from NOAA's blend (used past the 48 hours HRRR covers): 0 nothing,
+    1 rain, 2 snow, 3 sleet, 4 freezing rain (the likeliest type), plus 8 where thunder is likely.
+    Only where we expect something (our chance at least MIN_CHANCE and a measurable amount)."""
+    probs = np.stack([np.nan_to_num(k[x]).reshape(ny, nx) for x in ("p_rain", "p_snow", "p_sleet", "p_ice")])
+    code = (np.argmax(probs, axis=0) + 1).astype(float)
+    wet = (pop >= MIN_CHANCE) & (np.nan_to_num(amt) >= 0.01) & (probs.max(axis=0) > 0)
+    code = np.where(wet, code, 0.0)
+    if "tstm" in k:
+        code = code + np.where(wet & (np.nan_to_num(k["tstm"]).reshape(ny, nx) >= THUNDER_CHANCE), 8.0, 0.0)
+    return np.where(np.isfinite(pop), code, np.nan)
+
+
 def whole_run(run, pa, log=print):
     """{hour: {"pop": % (ny, nx), "rain": inches in 6 hours, "total": inches since the run began}}, kept per run.
     The first 48 hours also carry "scale" and "extra" (see detail) for the storm-detail maps."""
@@ -196,29 +222,48 @@ def whole_run(run, pa, log=print):
 
 
 def _whole_run(run, pa, log):
-    from ml.rain import F, FEATURES, calibrated, features
-    feats, cb, ab, _, cal = load_model()
+    from ml.rain import F, FEATURES, calibrated, expected_amount, features
+    feats, cb, ab, _, cal, amount_cal = load_model()
     if list(feats) != list(FEATURES):
         raise RuntimeError("the rain trees were trained on different inputs than this code builds; retrain")
     ny, nx = len(pa.lats), len(pa.lons)
     lat, lon = np.meshgrid(pa.lats, pa.lons, indexing="ij")
-    A = gather(run, pa, log)
+    A, kinds = gather(run, pa, log)
     init = int(dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc).timestamp() // 3600)
     X = features(A, [init], lat.ravel(), lon.ravel())
     hrrr6 = {h: A[0, LEADS.index(h), :, C["hrrr_p6"]].astype(float).reshape(ny, nx) / 25.4 for h in HRRR_HOURS}
     del A
     n = ny * nx
-    out, total = {}, np.zeros((ny, nx))
+    out, total, snow_total = {}, np.zeros((ny, nx)), np.zeros((ny, nx))
     for li, h in enumerate(LEADS):
         Xh = X[li * n:(li + 1) * n]
         blank = Xh[:, F["n_src"]] < 3
         pop = calibrated(cb.predict(Xh), cal) * 100
-        amt = np.maximum(ab.predict(Xh), 0) ** 2 / 25.4
-        pop[blank], amt[blank] = np.nan, np.nan
-        pop, amt = np.clip(smooth(pop, ny, nx), 0, 100), smooth(amt, ny, nx)
-        amt = np.where(pop < MIN_CHANCE, 0.0, amt)
+        # the trees' typical amount -> the amount to expect, so totals add up to what is measured
+        every = expected_amount(np.maximum(ab.predict(Xh), 0) ** 2, amount_cal, h) / 25.4
+        pop[blank], every[blank] = np.nan, np.nan
+        pop, every = np.clip(smooth(pop, ny, nx), 0, 100), smooth(every, ny, nx)
+        # Nothing is drawn where rain is unlikely, on the 6-hour maps and in the running total: keeping
+        # those small amounts painted a trace of rain over every dry region by the end of the week.
+        amt = np.where(pop < MIN_CHANCE, 0.0, every)
         total = total + np.nan_to_num(amt)
         out[h] = {"pop": pop, "rain": amt, "total": np.where(np.isfinite(amt), total, np.nan)}
+        k = kinds.get(h) or {}
+        if "p_snow" in k and "slr" in k:
+            # Snow isn't learned yet (that needs a winter of measured snowfall), so the map is NOAA's
+            # blended snowfall. Only when that field is missing: our water amount x NOAA's chance of
+            # snow x NOAA's inches of snow per inch of water. Mixing the two was tried (scaling NOAA's
+            # snowfall by our water amounts, or taking the larger) and ran 30 to 100% above NOAA.
+            ratio = np.clip(k["p_snow"].reshape(ny, nx) / 100, 0, 1) * np.clip(k["slr"].reshape(ny, nx), 0, 40)
+            snow_all = every * ratio
+            if "asnow" in k:
+                theirs = k["asnow"].reshape(ny, nx) * 39.3701
+                snow_all = np.where(np.isfinite(theirs), theirs, snow_all)
+            snow = np.where(snow_all < 0.05, 0.0, snow_all)
+            snow_total = snow_total + np.nan_to_num(snow_all)
+            out[h]["snow"], out[h]["snow_total"] = snow, np.where(np.isfinite(snow), snow_total, np.nan)
+        if all(x in k for x in ("p_rain", "p_snow", "p_sleet", "p_ice")):
+            out[h]["wx"] = kind_codes(pop, amt, k, ny, nx)
         if h in hrrr6 and np.isfinite(hrrr6[h]).mean() > 0.5:
             out[h]["scale"], out[h]["extra"] = detail(amt, hrrr6[h], ny, nx)
     return out

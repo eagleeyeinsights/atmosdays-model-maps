@@ -1,4 +1,4 @@
-name: AtmosDays AI gusts and cloud - train
+name: AtmosDays AI gusts, cloud and pressure - train
 
 # Trains AtmosDays AI wind gusts and cloud cover (ml/gustcloud.py) from the stage 2 history
 # in the "ml-data" release and tests it against NOAA's blend on held-back weeks and
@@ -40,11 +40,16 @@ jobs:
           ls data | wc -l
       - name: Train and test
         run: python -m ml.run gctrain --data data --out model/gustcloud-v1.native.json
+      - name: Pressure - collect airport barometers, train and test
+        run: python -m ml.run prestrain --data data --out model/pressure-v1.native.json
       - name: Keep the results (trees encrypted)
         env:
           MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
         run: |
           gh release upload ml-data model/gustcloud-v1.native-report.json --clobber -R "$GITHUB_REPOSITORY"
+          gh release upload ml-data model/pressure-v1.native-report.json data/slp-*.npz --clobber -R "$GITHUB_REPOSITORY"
           [ -n "$MODELS_UPLOAD_KEY" ] || exit 0
           openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:MODELS_UPLOAD_KEY -in model/gustcloud-v1.native.json -out model/gustcloud-v1.native.json.enc
           gh release upload ml-data model/gustcloud-v1.native.json.enc --clobber -R "$GITHUB_REPOSITORY"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:MODELS_UPLOAD_KEY -in model/pressure-v1.native.json -out model/pressure-v1.native.json.enc
+          gh release upload ml-data model/pressure-v1.native.json.enc --clobber -R "$GITHUB_REPOSITORY"

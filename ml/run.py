@@ -291,6 +291,15 @@ def gctrain(a):
     gc_train(a.data, stations, a.out, every=a.every, log=lambda m: print(m, flush=True))
 
 
+def prestrain(a):
+    """Collect airport sea-level pressure into DIR (slp-YEAR.npz) and train AtmosDays AI pressure (ml/pressure.py)."""
+    from ml import pressure
+    stations = load_stations(os.path.join(a.data, "stations.json"), dt.date.today())
+    log = lambda m: print(m, flush=True)  # noqa: E731
+    pressure.collect(a.data, stations, log=log)
+    pressure.train(a.data, stations, a.out, every=a.every, log=log)
+
+
 def raintrain(a):
     """Train AtmosDays AI rain (ml/rain.py) from the stage 2 history in DIR."""
     from ml.rain import train as rain_train
@@ -336,12 +345,16 @@ def main():
     rt.add_argument("--data", required=True)
     rt.add_argument("--out", required=True)
     rt.add_argument("--every", type=int, default=1, help="use every Nth run of each month (a quick trial)")
+    pt = sub.add_parser("prestrain")
+    pt.add_argument("--data", required=True)
+    pt.add_argument("--out", required=True)
+    pt.add_argument("--every", type=int, default=1)
     gt = sub.add_parser("gctrain")
     gt.add_argument("--data", required=True)
     gt.add_argument("--out", required=True)
     gt.add_argument("--every", type=int, default=1, help="use every Nth run of each month (a quick trial)")
     a = p.parse_args()
-    {"raintrain": raintrain, "gctrain": gctrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":
