@@ -222,7 +222,7 @@ def whole_run(run, pa, log=print):
 
 
 def _whole_run(run, pa, log):
-    from ml.rain import F, FEATURES, calibrated, expected_amount, features
+    from ml.rain import F, FEATURES, calibrated, expected_amount, features, shown_amount
     feats, cb, ab, _, cal, amount_cal = load_model()
     if list(feats) != list(FEATURES):
         raise RuntimeError("the rain trees were trained on different inputs than this code builds; retrain")
@@ -235,6 +235,9 @@ def _whole_run(run, pa, log):
     del A
     n = ny * nx
     out, total, snow_total = {}, np.zeros((ny, nx)), np.zeros((ny, nx))
+    # A cell that misses a 6-hour piece (fewer than 3 forecasts had it) gets no running total from then
+    # on: adding nothing for the gap would show a total that is too low with no sign of it.
+    gap, snow_gap = np.zeros((ny, nx), bool), np.zeros((ny, nx), bool)
     for li, h in enumerate(LEADS):
         Xh = X[li * n:(li + 1) * n]
         blank = Xh[:, F["n_src"]] < 3
@@ -245,23 +248,24 @@ def _whole_run(run, pa, log):
         pop, every = np.clip(smooth(pop, ny, nx), 0, 100), smooth(every, ny, nx)
         # Nothing is drawn where rain is unlikely, on the 6-hour maps and in the running total: keeping
         # those small amounts painted a trace of rain over every dry region by the end of the week.
-        amt = np.where(pop < MIN_CHANCE, 0.0, every)
+        amt = shown_amount(pop, every)
+        gap |= ~np.isfinite(amt)
         total = total + np.nan_to_num(amt)
-        out[h] = {"pop": pop, "rain": amt, "total": np.where(np.isfinite(amt), total, np.nan)}
+        out[h] = {"pop": pop, "rain": amt, "total": np.where(gap, np.nan, total)}
         k = kinds.get(h) or {}
-        if "p_snow" in k and "slr" in k:
-            # Snow isn't learned yet (that needs a winter of measured snowfall), so the map is NOAA's
-            # blended snowfall. Only when that field is missing: our water amount x NOAA's chance of
-            # snow x NOAA's inches of snow per inch of water. Mixing the two was tried (scaling NOAA's
-            # snowfall by our water amounts, or taking the larger) and ran 30 to 100% above NOAA.
-            ratio = np.clip(k["p_snow"].reshape(ny, nx) / 100, 0, 1) * np.clip(k["slr"].reshape(ny, nx), 0, 40)
-            snow_all = every * ratio
-            if "asnow" in k:
-                theirs = k["asnow"].reshape(ny, nx) * 39.3701
-                snow_all = np.where(np.isfinite(theirs), theirs, snow_all)
+        # Snow isn't learned yet (that needs a winter of measured snowfall): the snow maps and the
+        # spot file's snow are NOAA's blended snowfall (NBM ASNOW) and nothing else, so the "NOAA
+        # blended snowfall" label is always true. Where NOAA has no snowfall the cell is blank.
+        # (Working it out from our water amount x NOAA's chance of snow x snow ratio ran 30 to 100%
+        # above NOAA in tests, so it is not used as a stand-in.)
+        if "asnow" in k:
+            snow_all = k["asnow"].reshape(ny, nx) * 39.3701
             snow = np.where(snow_all < 0.05, 0.0, snow_all)
+            snow_gap |= ~np.isfinite(snow_all)
             snow_total = snow_total + np.nan_to_num(snow_all)
-            out[h]["snow"], out[h]["snow_total"] = snow, np.where(np.isfinite(snow), snow_total, np.nan)
+            out[h]["snow"], out[h]["snow_total"] = snow, np.where(snow_gap, np.nan, snow_total)
+        else:
+            snow_gap[:] = True  # NOAA's snowfall missing for these 6 hours: no running total past them
         if all(x in k for x in ("p_rain", "p_snow", "p_sleet", "p_ice")):
             out[h]["wx"] = kind_codes(pop, amt, k, ny, nx)
         if h in hrrr6 and np.isfinite(hrrr6[h]).mean() > 0.5:
