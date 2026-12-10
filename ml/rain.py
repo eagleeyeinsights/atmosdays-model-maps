@@ -8,11 +8,17 @@ other places. Two sets of gradient-boosted trees (LightGBM):
     for its rain chance, which is the forecast to beat);
   - amount: how much falls, in inches.
 
-The test is the stage 1 test after its review: two-week blocks held back with an 8-day gap
-either side, and a second model that never sees one place in five, scored only there. Rain
-goes on the site only if the chance beats NBM's own rain chance at every lead (Brier score:
-the average squared gap between the chance given and what happened, lower is better) and the
-amount is no worse than NBM's.
+Three tests. Two-week blocks held back with an 8-day gap either side (the stage 1 test after
+its review), where the two straightening lines (chance and amount) are also fitted; a second
+model that never sees one place in five, scored only there; and the newest six weeks of runs,
+held out of everything (training, tuning and both lines, with an 8-day gap before them) and
+scored the way the site shows them: the chance read through its line, the amount to expect,
+nothing under a 15% chance, rounded to the hundredth the spot file keeps, and the 6-hour
+amounts added up into day and week totals. Rain goes on the site only if the chance beats
+NBM's own rain chance at every lead (Brier score: the average squared gap between the chance
+given and what happened, lower is better) on the held-back blocks and on the newest weeks, and
+the amount as shown has a smaller miss than NBM's at every lead on the newest weeks with week
+totals within AMOUNT_BIAS of what fell.
 
 Anything that shows these numbers must show the ECMWF credit line.
 """
@@ -85,9 +91,29 @@ def features(A, init_h, lats, lons):
 KEEP = 0.4   # the share of rows kept, picked at random: the whole history doesn't fit a free runner's memory
 
 
-def load(data, lats, lons, every=1, log=print, keep=KEEP):
+LATER_DAYS = 42   # the newest six weeks of runs: the later, untouched test
+AMOUNT_BIAS = 0.10  # week totals as shown must land within 10% of what fell (newest weeks)
+CAP_IN = 2.54     # the most one 6-hour amount the spot file holds (one byte of hundredths); more shows as "2.54+"
+
+
+def later_start(data):
+    """The first run hour (unix hours) of the newest LATER_DAYS of runs in the history, or None."""
+    last = None
+    for p in glob.glob(os.path.join(data, "s2-*.npz")):
+        with np.load(p) as z:
+            for d in z["days"]:
+                d = dt.date.fromisoformat(str(d))
+                last = d if last is None or d > last else last
+    if last is None:
+        return None
+    first = last - dt.timedelta(days=LATER_DAYS - 1)
+    return int(dt.datetime(first.year, first.month, first.day, tzinfo=dt.timezone.utc).timestamp() // 3600)
+
+
+def load(data, lats, lons, every=1, log=print, keep=KEEP, full_from=None):
     """X, rain that fell (mm), NBM's amount (mm) and chance (%), run hour, lead, place for a random
-    share of the stored rows (the same share every time)."""
+    share of the stored rows (the same share every time). Runs from `full_from` (unix hours) on are
+    kept whole, so their day and week totals can be added up."""
     rng = np.random.default_rng(20261208)
     truth = {}
     for p in sorted(glob.glob(os.path.join(data, "truth-*.npz"))):
@@ -109,6 +135,8 @@ def load(data, lats, lons, every=1, log=print, keep=KEEP):
                 if t is not None:
                     y[r, li] = t
         k = rng.random(nr * nl * npl) < keep
+        if full_from is not None:
+            k |= np.repeat(init_h >= full_from, nl * npl)
         k &= np.isfinite(y.reshape(-1))
         Xs.append(features(A, init_h, lats, lons)[k])
         ys.append(y.reshape(-1)[k])
@@ -299,55 +327,164 @@ def predict(chance_b, amount_b, X, rounds=None, raw=False):
     return c, a
 
 
+def shown_amount(pop_pct, amount_in):
+    """No amount where the chance is under SHOW_CHANCE (the maps' rule; ml/rain_grid.py uses this too)."""
+    return np.where(pop_pct < SHOW_CHANCE * 100, 0.0, amount_in)
+
+
+def delivered(c, raw_mm, cal, amount_cal, lead):
+    """What the maps and the forecast card get, row by row, by the same steps as ml/rain_grid.py
+    (all but its ~10 km smoothing, which needs the whole grid and keeps area averages): the chance
+    (%) read through its line, the amount to expect (inches) from the lead's line, nothing under a
+    15% chance, rounded to the hundredth the spot file keeps and topped at CAP_IN."""
+    pop = calibrated(c, cal) * 100
+    amt = shown_amount(pop, expected_amount(raw_mm, amount_cal, lead) / MM_IN)
+    return pop, np.minimum(np.round(amt * 100) / 100, CAP_IN)
+
+
+def _rmse(a):
+    return round(float(np.sqrt(np.mean(a ** 2))), 4) if len(a) else None
+
+
+def _avg(a):
+    return round(float(np.mean(a)), 4) if len(a) else None
+
+
+def totals(amt_in, fell_in, nbm_in, init, lead, place):
+    """Day 1 (6 to 24 hours ahead) and week (6 to 168 hours) totals for each run and place that has
+    every 6-hour piece and its measurement, as the card adds them: average inches ours, fell, NBM,
+    plus the wettest weeks (2 inches or more fell)."""
+    key = (init.astype(np.int64) - int(init.min())) * 100000 + place.astype(np.int64)
+    out = {}
+    for name, m, need in (("day1", lead <= 24, sum(1 for h in LEADS if h <= 24)), ("week", np.ones(len(lead), bool), len(LEADS))):
+        u, inv = np.unique(key[m], return_inverse=True)
+        full = np.bincount(inv, minlength=len(u)) == need
+        add = lambda v: np.bincount(inv, weights=v[m], minlength=len(u))[full]  # noqa: E731
+        a, f, n = add(amt_in), add(fell_in), add(nbm_in)
+        rec = {"places": int(full.sum()), "oursIn": _avg(a), "fellIn": _avg(f), "nbmIn": _avg(n),
+               "oursVsFell": round(float(a.sum() / f.sum()), 3) if f.sum() else None,
+               "nbmVsFell": round(float(n.sum() / f.sum()), 3) if f.sum() else None,
+               "missIn": {"ours": _avg(np.abs(a - f)), "nbm": _avg(np.abs(n - f))}}
+        if name == "week":
+            w = f >= 2.0
+            rec["wettest"] = {"places": int(w.sum()), "oursIn": _avg(a[w]), "fellIn": _avg(f[w]), "nbmIn": _avg(n[w])}
+        out[name] = rec
+    return out
+
+
+def later_score(pop, amt_in, y_mm, nbm_mm, nbm_pop, init, lead, place):
+    """The newest weeks, scored as shown: chance (Brier) and 6-hour amount (root-mean-square miss,
+    inches) against NBM on the same rows by lead, what the amounts add up to, the heaviest rain,
+    amounts at the spot file's top, and day and week totals."""
+    fell, nbm = y_mm / MM_IN, nbm_mm / MM_IN
+    wet = (y_mm >= WET_MM).astype(np.float64)
+    first = dt.datetime.fromtimestamp(int(init.min()) * 3600, dt.timezone.utc).date()
+    last = dt.datetime.fromtimestamp(int(init.max()) * 3600, dt.timezone.utc).date()
+    rep = {"runsFrom": first.isoformat(), "runsTo": last.isoformat(), "runs": int(len(np.unique(init))), "rows": int(len(y_mm)),
+           "units": "chance: Brier score (lower is better); amounts: inches per 6 hours", "byLead": {}}
+    for a, z, lab in LEAD_BUCKETS:
+        m = (lead >= a) & (lead <= z)
+        if m.sum():
+            rep["byLead"][lab] = {"n": int(m.sum()), "chance": {"mix": brier(pop[m] / 100, wet[m]), "nbm": brier(nbm_pop[m] / 100, wet[m])},
+                                  "amountRmseIn": {"mix": _rmse(amt_in[m] - fell[m]), "nbm": _rmse(nbm[m] - fell[m])},
+                                  "averageIn": {"mix": _avg(amt_in[m]), "fell": _avg(fell[m]), "nbm": _avg(nbm[m])}}
+    rep["chance"] = {"mix": brier(pop / 100, wet), "nbm": brier(nbm_pop / 100, wet)}
+    rep["reliability"] = reliability(pop / 100, wet)
+    rep["averageIn"] = {"mix": _avg(amt_in), "fell": _avg(fell), "nbm": _avg(nbm)}
+    rep["amountRmseIn"] = {"mix": _rmse(amt_in - fell), "nbm": _rmse(nbm - fell)}
+    heavy = fell >= 0.5
+    rep["fellHalfInchOrMore"] = {"rows": int(heavy.sum()), "mixIn": _avg(amt_in[heavy]), "fellIn": _avg(fell[heavy]), "nbmIn": _avg(nbm[heavy])}
+    said = amt_in >= 0.5
+    rep["saidHalfInchOrMore"] = {"rows": int(said.sum()), "mixIn": _avg(amt_in[said]), "fellIn": _avg(fell[said])}
+    rep["atSpotFileTop"] = {"rows": int((amt_in >= CAP_IN).sum()), "fellAtLeastThat": int((fell >= CAP_IN).sum())}
+    rep["totals"] = totals(amt_in, fell, nbm, init, lead, place)
+    return rep
+
+
+def later_passes(rep):
+    rows = [b for b in rep["byLead"].values() if b["n"] >= 2000]
+    ok_c = bool(rows) and all(b["chance"]["mix"] <= b["chance"]["nbm"] - CHANCE_MARGIN for b in rows)
+    wk = rep["totals"]["week"]["oursVsFell"]
+    ok_a = bool(rows) and all(b["amountRmseIn"]["mix"] <= b["amountRmseIn"]["nbm"] for b in rows) \
+        and wk is not None and abs(wk - 1) <= AMOUNT_BIAS
+    return {"chance": bool(ok_c), "amount": bool(ok_a)}
+
+
 def train(data, stations, out_path, every=1, log=print):
     from ml.stage2 import load_places
     lats, lons = load_places(stations)
-    X, y, nbm_mm, nbm_pop, init, lead, place = load(data, lats, lons, every, log)
+    later_h = later_start(data)
+    X, y, nbm_mm, nbm_pop, init, lead, place = load(data, lats, lons, every, log, full_from=later_h)
     ok = np.isfinite(y) & np.isfinite(nbm_mm) & np.isfinite(nbm_pop) & (X[:, F["n_src"]] >= 3)
-    test, gap = is_test(init), near_test(init)
+    later = init >= later_h if later_h is not None else np.zeros(len(y), bool)
+    near_later = (init >= later_h - GAP_DAYS * 24) & ~later if later_h is not None else np.zeros(len(y), bool)
+    test, gap = is_test(init) & ~later & ~near_later, near_test(init)
     newp = place % 5 == 0
     first = dt.datetime.fromtimestamp(int(init.min()) * 3600, dt.timezone.utc).date()
     last = dt.datetime.fromtimestamp(int(init.max()) * 3600, dt.timezone.utc).date()
-    log(f"rain: {int(ok.sum()):,} rows, runs {first} to {last}, {int((ok & test).sum()):,} held back, gap {GAP_DAYS} days")
-    tr = ok & ~test & ~gap
+    log(f"rain: {int(ok.sum()):,} rows, runs {first} to {last}, {int((ok & test).sum()):,} held back in blocks, "
+        f"{int((ok & later).sum()):,} in the newest {LATER_DAYS} days, gap {GAP_DAYS} days")
+    tr = ok & ~test & ~gap & ~later & ~near_later
     cut = np.quantile(init[tr], 0.9)  # tuning set: the last tenth of the training runs
     fitr, val = tr & (init < cut), tr & (init >= cut)
     cb, ab, rounds = fit(X, y, fitr, val)
     sel = ok & test
     c, raw = predict(cb, ab, X[sel], rounds, raw=True)
-    a = np.where(c < SHOW_CHANCE, 0.0, raw)
-    rep = score(c, a, y[sel], nbm_mm[sel], nbm_pop[sel], lead[sel])
+    # Both straightening lines are fitted on the held-back blocks only, never on the newest weeks.
     cal = calibration(c, (y[sel] >= WET_MM).astype(np.float64))
-    # The amount to expect, one line per stretch of the forecast, fitted on the held-back rows.
-    totals = amount_totals(raw, y[sel], nbm_mm[sel], init[sel], lead[sel])
     amount_cal = amount_calibration_by_lead(raw, y[sel], lead[sel])
-    log(f"rain amounts add up to (in per 6 h): fell {totals and totals['fellIn']}, ours before {totals and totals['before']}, after {totals and totals['after']}, NBM {totals and totals['nbm']}")
-    log(f"rain held back: chance {rep['chance']}, by lead " + json.dumps({k: (v['chance'], v['amountIn']) for k, v in rep['byLead'].items()}))
+    # Held-back blocks: amounts as shown, each half straightened by the line fitted on the other half.
+    totals_blocks = amount_totals(raw, y[sel], nbm_mm[sel], init[sel], lead[sel])
+    pop_b = calibrated(c, cal) * 100
+    shown_b = np.zeros(len(raw))
+    half = (init[sel] // 72) % 2 == 0
+    for fit_rows, check in ((half, ~half), (~half, half)):
+        line = amount_calibration_by_lead(raw[fit_rows], y[sel][fit_rows], lead[sel][fit_rows])
+        shown_b[check] = expected_amount(raw[check], line, lead[sel][check])
+    shown_b = shown_amount(pop_b, shown_b)
+    rep = score(c, shown_b, y[sel], nbm_mm[sel], nbm_pop[sel], lead[sel])
+    log(f"rain held-back blocks: chance {rep['chance']}, by lead " + json.dumps({k: (v['chance'], v['amountIn']) for k, v in rep['byLead'].items()}))
+    # The newest weeks, never touched, scored as the site shows them.
+    selL = ok & later
+    if selL.sum():
+        cL, rawL = predict(cb, ab, X[selL], rounds, raw=True)
+        popL, amtL = delivered(cL, rawL, cal, amount_cal, lead[selL])
+        laterRep = later_score(popL, amtL, y[selL], nbm_mm[selL], nbm_pop[selL], init[selL], lead[selL], place[selL])
+        laterOk = later_passes(laterRep)
+        log("rain newest weeks as shown: " + json.dumps({k: laterRep[k] for k in ("runsFrom", "runsTo", "runs", "chance", "averageIn", "amountRmseIn", "fellHalfInchOrMore", "atSpotFileTop")}))
+        log("rain newest weeks totals: " + json.dumps(laterRep["totals"]))
+    else:
+        laterRep, laterOk = None, {"chance": False, "amount": False}
     # Places never learned from.
     cn, an, _ = fit(X, y, fitr & ~newp, None, rounds)
     seln = sel & newp
-    c2, a2 = predict(cn, an, X[seln])
-    new = score(c2, a2, y[seln], nbm_mm[seln], nbm_pop[seln], lead[seln])
+    c2, r2 = predict(cn, an, X[seln], raw=True)
+    _, a2 = delivered(c2, r2, cal, amount_cal, lead[seln])
+    new = score(c2, a2 * MM_IN, y[seln], nbm_mm[seln], nbm_pop[seln], lead[seln])
     log(f"rain new places: chance {new['chance']}")
     # The airports alone and the other places alone (same held-back model).
     n_air = len(stations)
     kinds = {}
     for name, m in (("airports", place[sel] < n_air), ("otherPlaces", place[sel] >= n_air)):
-        kinds[name] = score(c[m], a[m], y[sel][m], nbm_mm[sel][m], nbm_pop[sel][m], lead[sel][m])["chance"]
+        kinds[name] = score(c[m], shown_b[m], y[sel][m], nbm_mm[sel][m], nbm_pop[sel][m], lead[sel][m])["chance"]
+    blocks_ok = passes(rep)
+    ok_all = {"chance": blocks_ok["chance"] and laterOk["chance"], "amount": laterOk["amount"]}
     # The shipped trees learn from every run, with the tuned size.
     cf_, af_, _ = fit(X, y, ok, None, rounds)
-    model = {"version": 1, "kind": "LightGBM trees for 6-hour rain chance and amount from GFS, ECMWF AIFS, NBM, ECMWF IFS and HRRR",
+    model = {"version": 2, "kind": "LightGBM trees for 6-hour rain chance and amount from GFS, ECMWF AIFS, NBM, ECMWF IFS and HRRR",
              "trained": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "trainedThrough": last.isoformat(),
              "features": FEATURES, "wetLineIn": 0.01, "credit": ECMWF_CREDIT,
+             "amounts": "liquid equivalent: rain plus melted snow and ice, inches per 6 hours",
              "report": {"rows": int(ok.sum()), "from": first.isoformat(), "to": last.isoformat(), "heldBack": rep,
-                        "newPlaces": new, "byKind": kinds, "rounds": rounds, "passes": passes(rep),
-                        "calibration": cal, "amountTotals": totals, "amountCalibration": amount_cal}}
+                        "newestWeeks": laterRep, "newPlaces": new, "byKind": kinds, "rounds": rounds,
+                        "passes": ok_all, "passesHeldBack": blocks_ok, "passesNewestWeeks": laterOk,
+                        "calibration": cal, "amountTotals": totals_blocks, "amountCalibration": amount_cal}}
     native = {"features": FEATURES, "chance": cf_.model_to_string(), "amount": af_.model_to_string(),
-              "trainedThrough": model["trainedThrough"], "passes": model["report"]["passes"], "calibration": cal, "amountCalibration": amount_cal}
+              "trainedThrough": model["trainedThrough"], "passes": ok_all, "calibration": cal, "amountCalibration": amount_cal}
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     with open(os.path.splitext(out_path)[0] + "-report.json", "w") as f:
         json.dump(model, f, indent=1)
     with open(out_path, "w") as f:
         json.dump(native, f)
-    log(f"saved {out_path}; passes: {model['report']['passes']}")
+    log(f"saved {out_path}; passes: {ok_all}")
     return model

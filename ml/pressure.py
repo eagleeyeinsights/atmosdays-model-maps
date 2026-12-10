@@ -26,6 +26,7 @@ from ml.mix import GAP_DAYS, LEAD_BUCKETS, is_test, near_test
 from ml.stage2 import C
 
 SRCS = ["gfs", "aifs", "ifs", "hrrr"]  # NBM has no pressure
+SAME_SRCS = ["gfs", "aifs", "ifs"]  # the same-rows comparison (HRRR stops at 48 hours)
 MARGIN = 0.03  # hPa
 ECMWF_CREDIT = "Contains ECMWF AIFS and IFS data, © ECMWF, CC BY 4.0 (changed: blended with NOAA forecasts)."
 FEATURES = (["lead", "solar_hour", "doy_sin", "doy_cos", "lat", "lon"] + [f"{s}_mslp" for s in SRCS]
@@ -181,7 +182,28 @@ def score(pred, y, X, lead):
         return r
     out = row(np.ones(len(y), bool))
     out["byLead"] = {name: row((lead >= lo) & (lead <= hi)) for lo, hi, name in LEAD_BUCKETS if ((lead >= lo) & (lead <= hi)).any()}
+    # The same rows for everyone: only where the GFS, ECMWF IFS and ECMWF AIFS all have a value (HRRR
+    # stops at 48 hours, so it is left out here), so no forecast is scored on easier rows than another.
+    same = np.all([np.isfinite(X[:, F[f"{s}_mslp"]]) for s in SAME_SRCS], axis=0)
+    out["sameRows"] = {"models": SAME_SRCS, **row(same),
+                       "byLead": {name: row(same & (lead >= lo) & (lead <= hi)) for lo, hi, name in LEAD_BUCKETS if (same & (lead >= lo) & (lead <= hi)).any()}}
     return out
+
+
+def headline(rep, new):
+    """The claim in plain words, with its scope: day 1 on the full held-back test, at airports never
+    learned from, and on the same rows for every model."""
+    def pct(r):
+        return None if not r or r.get("mix") is None or not r.get("best") else round(100 * (1 - r["mix"] / r["best"]))
+    d1, n1, s1 = rep["byLead"].get("day 1"), new["byLead"].get("day 1"), rep.get("sameRows", {}).get("byLead", {}).get("day 1")
+    parts = []
+    if pct(d1) is not None:
+        parts.append(f"{pct(d1)}% smaller day-1 miss than the best single model on the held-back weeks ({d1['mix']} vs {d1['best']} hPa, {d1['rows']:,} airport rows)")
+    if pct(n1) is not None:
+        parts.append(f"{pct(n1)}% at airports it never learned from ({n1['mix']} vs {n1['best']} hPa)")
+    if pct(s1) is not None:
+        parts.append(f"{pct(s1)}% when every model is scored on the same rows ({s1['mix']} vs {s1['best']} hPa)")
+    return "; ".join(parts) + ". Measured at airport barometers; the map and spot file round to whole hPa." if parts else None
 
 
 def passes(rep):
@@ -228,7 +250,8 @@ def train(data, stations, out_path, every=1, log=print):
     model = {"version": 1, "kind": "LightGBM correction to the average sea-level pressure of GFS, ECMWF IFS, ECMWF AIFS and HRRR",
              "trained": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "trainedThrough": last.isoformat(),
              "from": first.isoformat(), "gapDays": GAP_DAYS, "features": FEATURES, "credit": ECMWF_CREDIT,
-             "report": {"rows": int(ok.sum()), "heldBack": rep, "newPlaces": new, "rounds": rounds, "margin": MARGIN, "passes": ok_pass}}
+             "report": {"rows": int(ok.sum()), "headline": headline(rep, new), "heldBack": rep, "newPlaces": new, "rounds": rounds,
+                        "margin": MARGIN, "passes": ok_pass}}
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     with open(os.path.splitext(out_path)[0] + "-report.json", "w") as f:
         json.dump(model, f, indent=1)

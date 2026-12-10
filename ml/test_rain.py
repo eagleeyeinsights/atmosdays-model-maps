@@ -111,3 +111,78 @@ def test_expected_amount_adds_up():
     assert rain.expected_amount(said, None) is said
     t = rain.amount_totals(said, fell, fell, rng.integers(0, 5000, 80000), lead)
     assert abs(t["after"] / t["fellIn"] - 1) < 0.05 and set(t["byLead"]) == {b[2] for b in rain.LEAD_BUCKETS}
+
+
+def test_delivered_matches_the_maps_rules():
+    import numpy as np
+    from ml import rain
+    c = np.array([0.10, 0.5, 0.9, 0.9])
+    raw = np.array([5.0, 5.0, 5.0, 200.0])          # mm, as the trees give them
+    pop, amt = rain.delivered(c, raw, None, None, np.array([6, 6, 6, 6]))
+    assert list(pop) == [10, 50, 90, 90]
+    assert amt[0] == 0                                # under 15%: nothing, as on the maps
+    assert amt[1] == round(5 / 25.4, 2)               # hundredths, as the spot file keeps
+    assert amt[3] == rain.CAP_IN                      # 7.9 in tops out at the file's 2.54
+
+
+def test_newest_weeks_totals_need_every_piece():
+    import numpy as np
+    from ml import rain
+    from ml.data import LEADS
+    n = len(LEADS)
+    init = np.repeat([1000, 1000, 1072], n)
+    place = np.repeat([0, 1, 0], n)
+    lead = np.tile(np.array(LEADS), 3)
+    fell = np.full(3 * n, 0.1)
+    ours = np.full(3 * n, 0.09)
+    keep = ~((place == 1) & (lead == 30))             # place 1 misses one piece: its week is not added up
+    t = rain.totals(ours[keep], fell[keep], fell[keep] * 0.7, init[keep], lead[keep], place[keep])
+    assert t["week"]["places"] == 2 and abs(t["week"]["oursVsFell"] - 0.9) < 1e-6
+    assert t["day1"]["places"] == 3                   # its first day is whole
+    assert abs(t["week"]["fellIn"] - 0.1 * n) < 1e-6
+
+
+def test_newest_weeks_gate_needs_chance_amount_and_week_totals():
+    from ml import rain
+    def rep(wk, rm=0.08):
+        return {"byLead": {"day 1": {"n": 5000, "chance": {"mix": 0.05, "nbm": 0.06}, "amountRmseIn": {"mix": rm, "nbm": 0.09}}},
+                "totals": {"week": {"oursVsFell": wk}}}
+    assert rain.later_passes(rep(0.92)) == {"chance": True, "amount": True}
+    assert rain.later_passes(rep(0.85))["amount"] is False      # week totals 15% low: no amounts on the site
+    assert rain.later_passes(rep(1.0, rm=0.1))["amount"] is False
+
+
+def test_running_totals_stop_at_a_missing_piece_and_snow_is_noaas_only():
+    import numpy as np
+    from types import SimpleNamespace
+    from ml import rain, rain_grid
+    from ml.stage2 import C, COLS, LEADS
+    pa = SimpleNamespace(lats=np.array([35.0, 35.1]), lons=np.array([-97.0, -96.9, -96.8]))
+    n = 6
+    A = np.full((1, len(LEADS), n, len(COLS)), np.nan, dtype=np.float32)
+    for s in ("gfs", "nbm", "aifs"):
+        A[0, :, :, C[f"{s}_p6"]] = 2.54
+    A[0, 2, 0, C["gfs_p6"]] = np.nan                  # cell 0 has only 2 forecasts at 18 hours: no total from then on
+    snow = {6: {"asnow": np.full(n, 0.0254)}, 18: {"asnow": np.full(n, 0.0254), "p_snow": np.full(n, 90.0), "slr": np.full(n, 10.0)}}
+
+    class Trees:
+        def __init__(self, v):
+            self.v = v
+
+        def predict(self, X):
+            return np.full(len(X), self.v)
+    rain_grid._runs.clear()
+    old = rain_grid.load_model, rain_grid.gather, rain_grid.smooth
+    rain_grid.load_model = lambda: (rain.FEATURES, Trees(0.5), Trees(np.sqrt(2.54)), {}, None, None)
+    rain_grid.gather = lambda run, pa, log=print: (A, snow)
+    rain_grid.smooth = lambda v, ny, nx: v.reshape(ny, nx)
+    try:
+        out = rain_grid._whole_run("2026121000", pa, log=lambda *a: None)
+    finally:
+        rain_grid.load_model, rain_grid.gather, rain_grid.smooth = old
+    assert abs(out[12]["total"][0, 0] - 0.2) < 1e-6
+    assert np.isnan(out[18]["total"][0, 0]) and np.isnan(out[168]["total"][0, 0])
+    assert abs(out[168]["total"][1, 2] - 0.1 * len(LEADS)) < 1e-6
+    assert abs(out[6]["snow"][0, 0] - 1.0) < 1e-3     # NOAA's snowfall (1 inch), as given
+    assert "snow" not in out[12]                      # NOAA has none at 12 hours: no stand-in
+    assert np.isnan(out[18]["snow_total"][0, 0])      # and no running total past the gap
