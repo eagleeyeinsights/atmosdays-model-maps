@@ -19,7 +19,7 @@ jobs:
           cache: pip
           cache-dependency-path: ml/requirements.txt
       - run: pip install -r ml/requirements.txt
-      - run: python -m pytest -q ml/test_ensarchive.py
+      - run: pip install pytest && python -m pytest -q ml/test_ensarchive.py
       - name: One recent run of every feed, and the oldest history runs (no upload)
         run: |
           mkdir -p data
