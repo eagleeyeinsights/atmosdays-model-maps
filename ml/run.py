@@ -156,6 +156,14 @@ def live(a):
         with open(report) as f:
             rep = json.load(f)
         rep["live"] = sb
+        # The live rain scoreboard (ml/rainlive.py, its own morning job), when it has scored runs.
+        rain_live = os.path.join(a.data, "rain-live-report.json")
+        if os.path.exists(rain_live):
+            try:
+                with open(rain_live) as f:
+                    rep["liveRain"] = json.load(f).get("score")
+            except ValueError:
+                pass
         if mix_model:
             rep["mix"] = {k: mix_model.get(k) for k in ("trained", "trainedThrough", "report", "credit")}
         with open(report, "w") as f:
@@ -307,6 +315,15 @@ def raintrain(a):
     rain_train(a.data, stations, a.out, every=a.every, log=lambda m: print(m, flush=True))
 
 
+def rainlive(a):
+    """Live rain scoreboard (ml/rainlive.py): save yesterday's 12Z AtmosDays AI rain at the places, score what has fallen."""
+    from ml.rainlive import run as rain_live
+    stations = load_stations(os.path.join(a.data, "stations.json"), dt.date.today())
+    for path in rain_live(a.data, stations, log=lambda m: print(m, flush=True)):
+        if a.release:
+            upload_release(a.release, path)
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -353,8 +370,11 @@ def main():
     gt.add_argument("--data", required=True)
     gt.add_argument("--out", required=True)
     gt.add_argument("--every", type=int, default=1, help="use every Nth run of each month (a quick trial)")
+    rl = sub.add_parser("rainlive")
+    rl.add_argument("--data", required=True)
+    rl.add_argument("--release", default="")
     a = p.parse_args()
-    {"raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":
