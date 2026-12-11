@@ -28,7 +28,17 @@ HRRR_HOURS = [h for h in LEADS if h <= 48]
 SMOOTH_CELLS = 1.0   # soften the trees' lat/lon steps over ~10 km
 MIN_CHANCE = 15      # below this chance no amount is drawn (ml.rain.SHOW_CHANCE, in %)
 DETAIL_CELLS = 4.0   # storm detail keeps our amounts over about 25 miles and HRRR's shapes inside that
-DETAIL_DOWN, DETAIL_UP = 3.0, 2.0  # HRRR's rain is cut to a third at most and doubled at most
+# HRRR's rain is cut to 0.55 at most and doubled at most. The cut used to go down to a third;
+# replayed on 14 days against radar rainfall (2026-12) that left too few heavy cores (0.72 of the
+# observed area at half an inch an hour, 0.61 at an inch). 0.55 keeps 0.93 and 0.82 and puts the
+# average rain on the observed amount, with the amount over 25 miles still a sixth closer than raw
+# HRRR. Raw HRRR draws 1.7 and 2.5 times too much heavy rain. (A floor of 0.6 gave 1.01 and 0.93
+# with the average 3% high; 0.5 gave 0.86 and 0.74.) ml/storm_score.py watches these every week.
+DETAIL_FLOOR, DETAIL_UP = 0.55, 2.0
+# Rain we expect where HRRR is dry ("extra") has no storm shapes, so drawing all of it painted light
+# rain over half again as much ground as got wet and filled the gaps between storms. It is drawn as
+# rain only where it is likely and more than a trace; the rest is marked "a shower is possible".
+SURE_CHANCE, SURE_IN = 50, 0.03
 
 _model = {}
 _runs = {}
@@ -123,6 +133,20 @@ def ec_hour(run, h, pa, src):
     return out
 
 
+def hrrr_standin(run, h, pa):
+    """HRRR's rain in the 6 hours ending at hour h of this run, read from the run 6 hours earlier
+    (its hours h and h + 6), for when this run's own files are missing. {"p6", "tcc"?}."""
+    from ml.storm_grid import earlier_run
+    if h + 6 > HRRR_HOURS[-1]:
+        raise LookupError("the earlier run doesn't reach this hour")
+    old = earlier_run(run)
+    end, start = hrrr_hour(old, h + 6, pa), hrrr_hour(old, h, pa)
+    out = {"p6": np.maximum(end["tp"] - start["tp"], 0)}
+    if end.get("tcc") is not None:
+        out["tcc"] = end["tcc"]
+    return out
+
+
 def six_hourly(by_hour):
     """{hour: {"tp", ...}} -> adds "p6" (rain in the 6 hours before) where both ends are there."""
     for h in sorted(by_hour):
@@ -157,6 +181,13 @@ def gather(run, pa, log=print):
                 got[s][h] = v
     for s in ("hrrr", "aifs", "ifs"):
         six_hourly(got[s])
+    for h in HRRR_HOURS:
+        if (got["hrrr"].get(h) or {}).get("p6") is None:
+            try:
+                got["hrrr"][h] = {**(got["hrrr"].get(h) or {}), **hrrr_standin(run, h, pa)}
+                log(f"  atmosai rain {run} +{h}h: HRRR's 6 hours taken from the run 6 hours earlier")
+            except Exception as e:  # noqa: BLE001  no stand-in either: the trees work without HRRR, the map turns smooth
+                log(f"  atmosai rain {run} +{h}h: no HRRR stand-in ({e!r})")
     A = np.full((1, len(LEADS), n, len(COLS)), np.nan, dtype=np.float32)
     for s, hours in got.items():
         for h, g in hours.items():
@@ -189,10 +220,15 @@ def detail(ours, hrrr, ny, nx):
     den = np.maximum(gaussian_filter(ok.astype(float), DETAIL_CELLS, mode="nearest"), 1e-6)
     a = gaussian_filter(np.where(ok, ours, 0.0), DETAIL_CELLS, mode="nearest") / den
     b = gaussian_filter(np.where(ok, hrrr, 0.0), DETAIL_CELLS, mode="nearest") / den
-    scale = np.clip((a + 0.005) / (b + 0.005), 1 / DETAIL_DOWN, DETAIL_UP)
+    scale = np.clip((a + 0.005) / (b + 0.005), DETAIL_FLOOR, DETAIL_UP)
     extra = np.maximum(a - b * scale, 0.0)  # we expect rain where HRRR is nearly dry: kept, without detail
     extra = np.where(extra < 0.01, 0.0, extra)
     return np.where(ok, scale, np.nan).reshape(ny, nx), np.where(ok, extra, np.nan).reshape(ny, nx)
+
+
+def sure_extra(pop, extra):
+    """The part of the extra rain that is drawn as rain: likely (SURE_CHANCE) and more than a trace."""
+    return np.where(np.isfinite(extra), np.where((pop >= SURE_CHANCE) & (extra >= SURE_IN), extra, 0.0), np.nan)
 
 
 THUNDER_CHANCE = 30  # NOAA's 6-hour thunderstorm chance (%) that puts "storms" on a day
@@ -213,7 +249,7 @@ def kind_codes(pop, amt, k, ny, nx):
 
 def whole_run(run, pa, log=print):
     """{hour: {"pop": % (ny, nx), "rain": inches in 6 hours, "total": inches since the run began}}, kept per run.
-    The first 48 hours also carry "scale" and "extra" (see detail) for the storm-detail maps."""
+    The first 48 hours also carry "scale", "extra" (see detail) and "sure" (see sure_extra) for the storm-detail maps."""
     with _run_lock:  # the map job asks from several hours at once: work it out once
         if run not in _runs:
             _runs.clear()
@@ -273,4 +309,5 @@ def _whole_run(run, pa, log):
             out[h]["wx"] = kind_codes(pop, amt, k, ny, nx)
         if h in hrrr6 and np.isfinite(hrrr6[h]).mean() > 0.5:
             out[h]["scale"], out[h]["extra"] = detail(amt, hrrr6[h], ny, nx)
+            out[h]["sure"] = sure_extra(pop, out[h]["extra"])
     return out

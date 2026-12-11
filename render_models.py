@@ -242,13 +242,14 @@ FIELD_NAMES = {
     "pop6": "Chance of rain or snow, 6 hours", "tstm": "Chance of thunder, 6 hours", "snow6": "Snowfall, 6 hours",
     "ice6": "Ice buildup, 6 hours", "sky": "Cloud cover", "wind80": "Wind at 260 ft (80 m)",
     "wind100": "Wind at 330 ft (100 m, wind farms)", "feels": "Feels like",
+    "stormnear": "Chance of a storm within 25 miles, 1 hour",
 }
 # Legend used by each picture.
 FIELD_LEGEND = {"precip": "precip", "storms40": "prob", "rotation": "prob", "heavy": "prob",
                 "h200": "jet200", "h300": "jet300", "h500": "vort", "h500w": "wind500", "h700": "rh700", "h850": "t850",
                 "jet300": "jet300d", "shear": "shear5",
                 **{k: "prob" for k in ("rain24half", "rain24one", "freeze", "wind25", "pfrzra", "wind34", "fog")},
-                "pop6": "chance", "tstm": "chance", "spread500": "spread", "ice6": "ice", "feels": "temp"}
+                "pop6": "chance", "tstm": "chance", "stormnear": "chance", "spread500": "spread", "ice6": "ice", "feels": "temp"}
 
 # Below these values the map stays see-through.
 FADE = {"temp": None, "precip": (0.005, 0.02), "wind": (5, 15), "upper": (66, 70), "radar": (4, 6),
@@ -2458,7 +2459,7 @@ MAP_ORDER = ["ptype", "temp", "feels", "dew", "radar", "precip", "rain1", "rain6
              "wind", "gust", "wind80", "wind100", "sky", "mslp", "t3h", "td3h", "cape", "mlcape", "cin", "cape3h", "shear",
              "shear6", "shear1", "srh1", "lapse", "pwat", "stp", "scp", "uh", "hail", "ltng", "smoke",
              "upper", "jet250", "h200", "h300", "jet300", "h500w", "h500", "h700", "h850",
-             "storms40", "rotation", "heavy", "rain24half", "rain24one", "freeze", "pfrzra", "wind25", "wind34", "fog", "spread500"]
+             "stormnear", "storms40", "rotation", "heavy", "rain24half", "rain24one", "freeze", "pfrzra", "wind25", "wind34", "fog", "spread500"]
 
 
 def ordered(maps):
@@ -2527,7 +2528,9 @@ MODELS["atmosai"] = {"name": "AtmosDays AI", "latest": mix_grid.latest, "fields"
                      "area": "conus", "hours": mix_grid.RUN_HOURS, "maps": mix_grid.MAPS, "points": True,
                      "points_hours": mix_grid.HOURS,  # the spot numbers stay 6-hourly; hours 1-48 add hourly storm maps
                      "points_writer": mix_grid.points_bytes, "points_spec": mix_grid.GRID, "points_name": "mix",
-                     "plan": "weatherplus", "credit": mix_grid.CREDIT, "note": mix_grid.NOTE}
+                     "plan": "weatherplus", "credit": mix_grid.CREDIT, "note": mix_grid.NOTE,
+                     # shown on the rain maps' hours past the storm detail (website and app read this from the list)
+                     "outlook": {"after": mix_grid.DETAIL_THROUGH, "fields": ["rain6", "qpf"], "note": mix_grid.OUTLOOK_NOTE}}
 for _spec in MODELS.values():
     _spec["maps"] = ordered(_spec["maps"])
 # AtmosDays AI runs only when asked for by name (its own group in the workflow).
@@ -2686,7 +2689,7 @@ def main():
                                      "bbox": list(ar), "ext": "webp", "past": past, "keep": [p["run"] for p in past]}
         if point_info:
             manifest["models"][model]["points"] = point_info
-        for k in ("plan", "credit"):
+        for k in ("plan", "credit", "outlook"):
             if spec.get(k):
                 manifest["models"][model][k] = spec[k]
         if snd:

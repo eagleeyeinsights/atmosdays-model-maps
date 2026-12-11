@@ -1,0 +1,58 @@
+name: AtmosDays AI storm detail - score
+
+# Scores the hourly AtmosDays AI rain maps of four past runs against NOAA's radar-plus-gauge
+# rainfall, next to raw HRRR: how many separate storms, how much dry ground between them, how
+# much heavy rain, how close the amounts and the placement (ml/storm_score.py). The results
+# (storm-score-report.json in the "ml-data" release) are public. Public repo: free minutes.
+on:
+  schedule:
+    - cron: '41 15 * * 5'   # Fridays, after Thursday's rain training
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Runs to score, YYYYMMDDHH comma separated (blank: the usual four)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-storm-score
+  cancel-in-progress: false
+
+jobs:
+  score:
+    if: github.repository == 'eagleeyeinsights/atmosdays-model-maps'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Get the rain trees and last week's report
+        env:
+          MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
+        run: |
+          mkdir -p ml-models score
+          [ -n "$MODELS_UPLOAD_KEY" ] || { echo "no key: nothing to score"; exit 0; }
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D ml-models --clobber -p 'rain-v1.native.json.enc'
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:MODELS_UPLOAD_KEY -in ml-models/rain-v1.native.json.enc -out ml-models/rain-v1.native.json
+          rm -f ml-models/rain-v1.native.json.enc
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D score --clobber -p 'storm-score-report.json' || true
+      - name: Score
+        env:
+          RUNS: ${{ inputs.runs }}
+        run: |
+          [ -f ml-models/rain-v1.native.json ] || exit 0
+          python -m ml.run stormscore --out score/new.json --prev score/storm-score-report.json --runs "$RUNS"
+          mv score/new.json score/storm-score-report.json
+          gh release upload ml-data score/storm-score-report.json --clobber -R "$GITHUB_REPOSITORY"

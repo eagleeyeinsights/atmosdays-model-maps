@@ -57,7 +57,7 @@ def test_detail_keeps_our_amount_and_hrrr_shape():
     from ml import rain_grid
     ny, nx = 60, 80
     ours = np.full((ny, nx), 0.2)                 # smooth: 0.2 inch everywhere
-    hrrr = np.zeros((ny, nx)); hrrr[:, ::4] = 1.6  # HRRR: narrow lines, twice our amount on average
+    hrrr = np.zeros((ny, nx)); hrrr[:, ::4] = 1.2  # HRRR: narrow lines, half again our amount on average (inside the 0.55 floor)
     scale, extra = rain_grid.detail(ours, hrrr, ny, nx)
     mid = (slice(20, 40), slice(20, 60))
     new = hrrr * scale + extra
@@ -203,3 +203,117 @@ def test_live_rain_scoreboard_scores_saved_runs_against_what_fell():
     assert abs(rep["totals"]["week"]["oursVsFell"] - 1.0) < 1e-3 and abs(rep["totals"]["week"]["nbmVsFell"] - 0.5) < 1e-3
     assert rainlive.scoreboard([run], [R], {}, 10) is None              # nothing measured yet
     assert rainlive.run_to_save(__import__("datetime").date(2026, 12, 11)) == "2026121012"
+
+
+def test_missing_hrrr_hour_uses_the_run_six_hours_earlier():
+    import numpy as np
+    from ml import storm_grid
+    asked = []
+
+    def fake(run, h, ar):
+        asked.append((run, h))
+        if run == "2026120512" and h == 5:
+            raise OSError("404")
+        return {"rate": np.full((2, 2), float(h), np.float32), "ptype": None, "ltng": None}
+    old, storm_grid._hrrr_hour = storm_grid._hrrr_hour, fake
+    try:
+        said = []
+        g = storm_grid.hrrr_hour("2026120512", 5, None, log=lambda *a, **k: said.append(a))
+        assert g["from"] == "2026120506" and g["rate"][0, 0] == 11      # the 06Z run's hour 11 is the same clock hour
+        assert asked[-1] == ("2026120506", 11) and said                  # and the stand-in is logged
+        assert storm_grid.hrrr_hour("2026120512", 4, None)["from"] == "2026120512"
+        try:                                                              # hour 43 and later: the earlier run doesn't reach
+            storm_grid._hrrr_hour = lambda run, h, ar: (_ for _ in ()).throw(OSError("404"))
+            storm_grid.hrrr_hour("2026120512", 44, None)
+            raise AssertionError("should have failed")
+        except OSError:
+            pass
+    finally:
+        storm_grid._hrrr_hour = old
+    assert storm_grid.earlier_run("2026120100") == "2026113018"
+
+
+def test_hrrr_six_hours_from_the_earlier_run():
+    import numpy as np
+    from ml import rain_grid
+
+    def fake(run, h, pa):
+        assert run == "2026120506"
+        return {"tp": np.array([float(h)]), "tcc": np.array([50.0])}
+    old, rain_grid.hrrr_hour = rain_grid.hrrr_hour, fake
+    try:
+        g = rain_grid.hrrr_standin("2026120512", 12, None)
+        assert g["p6"][0] == 6 and g["tcc"][0] == 50     # hours 12 to 18 of the earlier run
+        try:
+            rain_grid.hrrr_standin("2026120512", 48, None)
+            raise AssertionError("should have failed")
+        except LookupError:
+            pass
+    finally:
+        rain_grid.hrrr_hour = old
+
+
+def test_extra_rain_is_drawn_only_where_likely_and_the_rest_is_striped():
+    import numpy as np
+    from ml import mix_grid, rain_grid, storm_grid
+    pop = np.array([[80.0, 80.0, 30.0, 80.0]])
+    extra = np.array([[0.10, 0.02, 0.10, np.nan]])
+    sure = rain_grid.sure_extra(pop, extra)
+    assert sure[0, 0] == 0.10 and sure[0, 1] == 0 and sure[0, 2] == 0 and np.isnan(sure[0, 3])
+    # HRRR's cut stops at 0.55: a storm where we expect little keeps over half its rain
+    ny, nx = 60, 80
+    hrrr = np.zeros((ny, nx)); hrrr[:, ::4] = 1.6
+    scale, _ = rain_grid.detail(np.full((ny, nx), 0.01), hrrr, ny, nx)
+    assert abs(scale[30, 40] - rain_grid.DETAIL_FLOOR) < 1e-6 and rain_grid.DETAIL_FLOOR == 0.55
+    # the 6-hour map adds the sure part only; "possible" marks every spot with extra rain
+    rain = {6: {"scale": np.ones((1, 4)), "extra": extra, "sure": sure}}
+    for h in range(1, 7):
+        storm_grid._once("s", ("hour", h), lambda: {"rate": np.zeros((1, 4), np.float32), "ptype": None, "ltng": None})
+    px = lambda g, ar: g  # noqa: E731
+    six = storm_grid.six("s", 6, rain, None, px)
+    assert abs(six[0, 0] - 0.10) < 1e-6 and six[0, 1] == 0 and six[0, 2] == 0
+    maybe = storm_grid.possible("s", 6, rain, None, px)
+    assert maybe.tolist() == [[True, True, True, False]]
+    # stripes go only on masked pixels and leave the others alone
+    rgba = np.zeros((14, 14, 4), np.uint8)
+    mask = np.zeros((14, 14), bool); mask[:, :7] = True
+    out = mix_grid.striped(rgba, mask)
+    assert out[:, 7:].sum() == 0 and 0 < (out[:, :7, 3] > 0).mean() < 0.5
+    assert mix_grid.striped(rgba, np.zeros((14, 14), bool)) is rgba
+
+
+def test_storm_nearby_chance_reads_how_many_runs_agree():
+    import numpy as np
+    from ml import storm_grid
+    shape = (120, 120)
+    storm = np.zeros(shape, np.float32); storm[60, 60] = 0.5
+    dry = np.zeros(shape, np.float32)
+    weak = np.zeros(shape, np.float32); weak[60, 60] = 0.05        # under 0.1 inch an hour: not a storm
+    all4 = storm_grid.near_chance([storm] * 4)
+    one = storm_grid.near_chance([storm, dry, dry, dry])
+    none = storm_grid.near_chance([dry, weak, dry, dry])
+    assert 60 <= all4[60, 60] <= 68 and 15 <= one[60, 60] <= 22    # four runs agreeing: about 2 in 3; one of four: about 1 in 5
+    assert none.max() <= 2 and all4[60, 100] <= 2                  # nothing nearby: next to nothing
+    assert all4[60, 64] > 50 and all4[60, 60 + 20] < 10            # 4 pixels off is still "nearby", 20 is not
+    blank = storm.copy(); blank[:, :10] = np.nan                   # outside HRRR stays blank
+    assert np.isnan(storm_grid.near_chance([blank, dry, dry])[5, 5])
+    w = storm_grid.within(storm > 0)
+    assert w[60, 72] and not w[60, 73] and not storm_grid.within(dry > 0).any()
+    # past hour 36 fewer than three runs reach the hour: no map
+    assert storm_grid.NEAR_LAST == 36 and storm_grid.nearby("n", 37, {}, None, None) is None
+    asked = []
+    old = storm_grid._hrrr_hour
+
+    def fake(run, h, ar, rain_only=False):
+        asked.append((run, h))
+        if run == "2026120500":
+            raise OSError("404")
+        return {"rate": storm}
+    storm_grid._hrrr_hour = fake
+    try:
+        storm_grid._once("2026120512", ("hour", 30), lambda: {"rate": storm})
+        got = storm_grid.nearby("2026120512", 30, {}, None, None, log=lambda *a, **k: None)
+    finally:
+        storm_grid._hrrr_hour = old
+    assert sorted(asked) == [("2026120418", 48), ("2026120500", 42), ("2026120506", 36)]
+    assert 40 <= got[60, 60] <= 68                                 # three runs agreed, one was missing

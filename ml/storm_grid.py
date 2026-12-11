@@ -4,8 +4,8 @@ The rain trees (ml/rain.py) are tested on how close they come on average, and a 
 wins that way is smooth: light rain spread wide, heavy cores flattened, no lines or cells. So
 for the 48 hours NOAA's HRRR covers, the maps take the storm shapes, the type of precipitation
 and the lightning from the HRRR (3 km, hourly) and the amounts from our trees: in each 6-hour
-block HRRR's rain is scaled so that, averaged over about 25 miles, it adds up to ours
-(ml.rain_grid.detail). Past 48 hours no model places single storms, so those hours keep the
+block HRRR's rain is scaled toward ours, averaged over about 25 miles (ml.rain_grid.detail; the
+scaling stops at 0.55 and at double so the heavy cores survive). Past 48 hours no model places single storms, so those hours keep the
 smooth maps.
 
 Everything here is on the map's own pixels (about 2 miles), kept per run because the 6-hour and
@@ -45,16 +45,40 @@ def block(h):
     return -(-h // 6) * 6
 
 
-def hrrr_hour(run, h, ar):
+def earlier_run(run, hours=6):
+    """The HRRR run that started `hours` before this one (only 00/06/12/18 UTC go out 48 hours)."""
+    import datetime as dt
+    return (dt.datetime.strptime(run, "%Y%m%d%H") - dt.timedelta(hours=hours)).strftime("%Y%m%d%H")
+
+
+def hrrr_hour(run, h, ar, log=print):
     """HRRR's rain in the hour (inches), precipitation type (1 rain, 2 snow, 3 sleet, 4 freezing rain)
-    and lightning on the map's pixels."""
+    and lightning on the map's pixels. When this run's file for the hour is missing, the same clock
+    hour from the run 6 hours earlier stands in (its hour h + 6), so one lost download doesn't turn
+    the whole 6-hour block smooth; "from" in the answer names the run used."""
+    try:
+        return {**_hrrr_hour(run, h, ar), "from": run}
+    except Exception as e:  # noqa: BLE001
+        if h + 6 > HOURLY[-1]:
+            raise
+        old = earlier_run(run)
+        g = _hrrr_hour(old, h + 6, ar)
+        log(f"  atmosai storm detail {run} +{h}h: HRRR hour missing ({e!r}); used the {old[8:]}Z run's hour {h + 6}", flush=True)
+        return {**g, "from": old}
+
+
+def _hrrr_hour(run, h, ar, rain_only=False):
     from render_models import PTYPE_WANT, decode, get, hrrr_url, idx_spans, ptype_from, ranges_get
     acc = f"{h - 1}-{h} hour acc fcst"
-    want = {"tp1": lambda v, l, f, r: v == "APCP" and f == acc, "ltng": lambda v, l, f, r: v == "LTNG", **PTYPE_WANT}
+    want = {"tp1": lambda v, l, f, r: v == "APCP" and f == acc}
+    if not rain_only:
+        want.update({"ltng": lambda v, l, f, r: v == "LTNG", **PTYPE_WANT})
     url = hrrr_url(run, h)
     raw = ranges_get(url, dict(idx_spans(get(url + ".idx").decode(), want)))
     g = {k: decode(v).sample(ar) for k, v in raw.items()}
     f32 = lambda v: None if v is None else v.astype(np.float32)  # noqa: E731  48 hours are kept: stay small
+    if rain_only:
+        return {"rate": f32(g["tp1"] / 25.4)}
     return {"rate": f32(g["tp1"] / 25.4), "ptype": f32(ptype_from(g)), "ltng": f32(g.get("ltng"))}
 
 
@@ -63,21 +87,27 @@ def scaled(rate, scale):
     return rate * np.where(np.isfinite(scale), scale, 1.0)
 
 
+def with_our_amounts(rate, rain, h, ar, to_pixels):
+    """HRRR's rain for hour h scaled toward our amounts (the hour's 6-hour block); unchanged without a scale."""
+    r = rain.get(block(h)) or {}
+    if r.get("scale") is None:
+        return rate.astype(np.float32)
+    return scaled(rate, to_pixels(r["scale"], ar)).astype(np.float32)
+
+
 def hour(run, h, rain, ar, to_pixels):
-    """One hour's {"rate", "ptype", "ltng"} on the pixels; rain = ml.rain_grid.whole_run(run)."""
+    """One hour's {"rate", "ptype", "ltng", "from"} on the pixels; rain = ml.rain_grid.whole_run(run)."""
     def make():
         g = hrrr_hour(run, h, ar)
-        r = rain.get(block(h)) or {}
-        if r.get("scale") is not None:
-            g["rate"] = scaled(g["rate"], to_pixels(r["scale"], ar))
-        g["rate"] = g["rate"].astype(np.float32)
+        g["rate"] = with_our_amounts(g["rate"], rain, h, ar, to_pixels)
         return g
     return _once(run, ("hour", h), make)
 
 
 def six(run, h6, rain, ar, to_pixels):
     """Rain in the 6 hours ending h6 with storm detail (inches, pixels): the six hours added up plus
-    the rain we expect where HRRR is dry. None when an hour is missing (the smooth map is drawn)."""
+    the rain we are sure of where HRRR is dry (ml.rain_grid.sure_extra). None when an hour is missing
+    even in the run 6 hours earlier (the smooth map is drawn)."""
     def make():
         r = rain.get(h6) or {}
         if r.get("scale") is None:
@@ -86,8 +116,19 @@ def six(run, h6, rain, ar, to_pixels):
             total = sum(hour(run, h, rain, ar, to_pixels)["rate"].astype(float) for h in range(h6 - 5, h6 + 1))
         except Exception:  # noqa: BLE001
             return None
-        return (total + np.nan_to_num(to_pixels(r["extra"], ar))).astype(np.float32)
+        return (total + np.nan_to_num(to_pixels(r["sure"], ar))).astype(np.float32)
     return _once(run, ("six", h6), make)
+
+
+def possible(run, h6, rain, ar, to_pixels):
+    """Yes/no on the pixels: in the 6 hours ending h6 we expect some rain that HRRR doesn't place
+    (the maps stripe these spots where they draw no rain: "a shower is possible"). None without detail."""
+    def make():
+        r = rain.get(h6) or {}
+        if r.get("extra") is None:
+            return None
+        return np.nan_to_num(to_pixels(r["extra"], ar)) >= 0.01
+    return _once(run, ("possible", h6), make)
 
 
 def total(run, h6, rain, ar, to_pixels):
@@ -105,6 +146,57 @@ def total(run, h6, rain, ar, to_pixels):
             out = out + np.nan_to_num(to_pixels(rain[h6]["total"] - rain[last]["total"], ar))
         return out
     return _once(run, ("total", h6), make)
+
+
+# ---- chance of a storm nearby ---------------------------------------------------------
+# One HRRR run draws realistic storms in the wrong spots: scored against radar rainfall (9 runs,
+# 2026-12), "this run has a storm within 25 miles" did worse than always saying the usual odds.
+# The last four runs together did better than both, once read through what their agreement
+# turned out to mean: all four agreeing was right 6 times in 10, none of them 1 time in 50.
+NEAR_RUNS = (6, 12, 18)   # hours back: the earlier runs read next to this one
+NEAR_RATE = 0.1           # inches an hour that count as a storm
+NEAR_PX = 12              # about 25 miles on the lower-48 map
+NEAR_SMOOTH = 4           # pixels: softens the circles' edges
+NEAR_MIN_RUNS = 3         # fewer runs than this reach the hour: no map (so hours 1-36)
+NEAR_LAST = HOURLY[-1] - NEAR_RUNS[NEAR_MIN_RUNS - 2]
+# share of the runs with a storm nearby (after smoothing) -> how often radar had one, same test
+NEAR_SAID = [0.0, 0.05, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95, 1.0]
+NEAR_HAPPENED = [0.01, 0.02, 0.15, 0.19, 0.25, 0.28, 0.34, 0.37, 0.44, 0.49, 0.65, 0.68]
+
+
+def within(mask, px=NEAR_PX):
+    """Yes/no: is a yes pixel within px pixels?"""
+    from scipy.ndimage import distance_transform_edt
+    return distance_transform_edt(~mask) <= px if mask.any() else mask
+
+
+def near_chance(members):
+    """Chance (%) of a storm (NEAR_RATE or more) within about 25 miles, from several runs' rain for
+    the same hour (inches, pixels; blank outside HRRR)."""
+    from scipy.ndimage import gaussian_filter
+    have = np.isfinite(members[0])
+    share = np.mean([within(np.nan_to_num(m) >= NEAR_RATE).astype(np.float32) for m in members], axis=0)
+    chance = np.interp(gaussian_filter(share, NEAR_SMOOTH), NEAR_SAID, NEAR_HAPPENED) * 100
+    return np.where(have, chance, np.nan).astype(np.float32)
+
+
+def nearby(run, h, rain, ar, to_pixels, log=print):
+    """The chance map for hour h: this run's hour and the same clock hour of the runs 6, 12 and 18
+    hours earlier, all with our amounts. None past NEAR_LAST or when too few runs have the hour."""
+    def make():
+        if h > NEAR_LAST:
+            return None
+        members = [hour(run, h, rain, ar, to_pixels)["rate"]]
+        for back in NEAR_RUNS:
+            if h + back > HOURLY[-1]:
+                continue
+            try:
+                old = _hrrr_hour(earlier_run(run, back), h + back, ar, rain_only=True)["rate"]
+                members.append(with_our_amounts(old, rain, h, ar, to_pixels))
+            except Exception as e:  # noqa: BLE001  one earlier run missing: the others still count
+                log(f"  atmosai storms nearby {run} +{h}h: the run {back} hours earlier is missing ({e!r})", flush=True)
+        return near_chance(members) if len(members) >= NEAR_MIN_RUNS else None
+    return _once(run, ("near", h), make)
 
 
 def spot_codes(run, h6, rain, ar, to_pixels, rows, cols):
