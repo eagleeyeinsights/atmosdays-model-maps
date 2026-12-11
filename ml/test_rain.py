@@ -186,3 +186,20 @@ def test_running_totals_stop_at_a_missing_piece_and_snow_is_noaas_only():
     assert abs(out[6]["snow"][0, 0] - 1.0) < 1e-3     # NOAA's snowfall (1 inch), as given
     assert "snow" not in out[12]                      # NOAA has none at 12 hours: no stand-in
     assert np.isnan(out[18]["snow_total"][0, 0])      # and no running total past the gap
+
+
+def test_live_rain_scoreboard_scores_saved_runs_against_what_fell():
+    import numpy as np
+    from ml import rainlive
+    from ml.data import LEADS
+    n = 50
+    R = np.zeros((len(LEADS), n, 4), np.float32)
+    R[..., 0], R[..., 1], R[..., 2], R[..., 3] = 60, 0.1, 50, 0.05
+    i0 = 490000
+    truth = {i0 + h: np.full(n, 2.54, np.float32) for h in LEADS}   # 0.1 inch fell every 6 hours
+    run = __import__("datetime").datetime.fromtimestamp(i0 * 3600, __import__("datetime").timezone.utc).strftime("%Y%m%d%H")
+    rep = rainlive.scoreboard([run], [R], truth, 10)
+    assert rep["rows"] == n * len(LEADS)
+    assert abs(rep["totals"]["week"]["oursVsFell"] - 1.0) < 1e-3 and abs(rep["totals"]["week"]["nbmVsFell"] - 0.5) < 1e-3
+    assert rainlive.scoreboard([run], [R], {}, 10) is None              # nothing measured yet
+    assert rainlive.run_to_save(__import__("datetime").date(2026, 12, 11)) == "2026121012"

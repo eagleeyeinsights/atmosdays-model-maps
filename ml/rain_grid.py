@@ -232,6 +232,9 @@ def _whole_run(run, pa, log):
     init = int(dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc).timestamp() // 3600)
     X = features(A, [init], lat.ravel(), lon.ravel())
     hrrr6 = {h: A[0, LEADS.index(h), :, C["hrrr_p6"]].astype(float).reshape(ny, nx) / 25.4 for h in HRRR_HOURS}
+    # NOAA's blend at the same cells, for the live rain scoreboard (ml/rainlive.py)
+    nbm = {h: (A[0, li, :, C["nbm_p6"]].astype(float).reshape(ny, nx) / 25.4, A[0, li, :, C["nbm_pop6"]].astype(float).reshape(ny, nx))
+           for li, h in enumerate(LEADS)}
     del A
     n = ny * nx
     out, total, snow_total = {}, np.zeros((ny, nx)), np.zeros((ny, nx))
@@ -251,7 +254,7 @@ def _whole_run(run, pa, log):
         amt = shown_amount(pop, every)
         gap |= ~np.isfinite(amt)
         total = total + np.nan_to_num(amt)
-        out[h] = {"pop": pop, "rain": amt, "total": np.where(gap, np.nan, total)}
+        out[h] = {"pop": pop, "rain": amt, "total": np.where(gap, np.nan, total), "nbm_rain": nbm[h][0], "nbm_pop": nbm[h][1]}
         k = kinds.get(h) or {}
         # Snow isn't learned yet (that needs a winter of measured snowfall): the snow maps and the
         # spot file's snow are NOAA's blended snowfall (NBM ASNOW) and nothing else, so the "NOAA
