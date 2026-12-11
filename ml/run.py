@@ -16,6 +16,8 @@
   python -m ml.run raintrain --data DIR --out FILE
   python -m ml.run gctrain --data DIR --out FILE     (wind gusts and cloud cover, ml/gustcloud.py)
       Trains rain chance and amount (ml/rain.py) from the stage 2 history.
+  python -m ml.run stormscore --out FILE [--prev FILE] [--runs RUN,RUN]
+      Scores the hourly rain maps of past runs against radar rainfall (ml/storm_score.py).
   python -m ml.run mixtrain --data DIR --model FILE --out FILE [--partial]
       Trains the mix (needs the place-learning model FILE for its GFS correction).
 """
@@ -324,6 +326,22 @@ def rainlive(a):
             upload_release(a.release, path)
 
 
+def stormscore(a):
+    """Score the hourly rain maps of a few past runs against radar rainfall (ml/storm_score.py)."""
+    import json
+    from ml import storm_score
+    prev = None
+    if a.prev and os.path.exists(a.prev):
+        with open(a.prev) as f:
+            prev = json.load(f)
+    have = {r["run"] for r in (prev or {}).get("runs", [])}
+    runs = [r for r in a.runs.split(",") if r] if a.runs else storm_score.runs_to_score(dt.date.today(), have)
+    report = storm_score.update(prev, runs, log=lambda m: print(m, flush=True))
+    with open(a.out, "w") as f:
+        json.dump(report, f)
+    print(f"storm score: {len(runs)} runs asked, {len(report['runs'])} kept; all: {json.dumps(report['all'])}", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -373,8 +391,12 @@ def main():
     rl = sub.add_parser("rainlive")
     rl.add_argument("--data", required=True)
     rl.add_argument("--release", default="")
+    ss = sub.add_parser("stormscore")
+    ss.add_argument("--out", required=True)
+    ss.add_argument("--prev", default="", help="last week's report, to add to")
+    ss.add_argument("--runs", default="", help="runs to score (YYYYMMDDHH, comma separated) instead of the usual four")
     a = p.parse_args()
-    {"rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"stormscore": stormscore, "rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":
