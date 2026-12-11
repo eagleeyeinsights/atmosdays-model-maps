@@ -71,3 +71,26 @@ train or write these forecasts or models.
 
 It doesn't predict tornadoes, hail or hurricanes. It corrects temperature, dew
 point and wind at a place; on stormy days the official warnings come first.
+
+## Stage 3 ensemble archive
+
+`ml/ensarchive.py`, run by `.github/workflows/ai-ens-archive.yml` four times a day.
+It saves, for every ensemble run, the average, spread and chances at the same 1,906
+public places as the stage 2 history, so stage 3 can learn how far to trust a forecast.
+
+| File | Feed | Runs kept | What's inside |
+|---|---|---|---|
+| `aifs-RUN.npz` | ECMWF AI ensemble (AIFS ENS) statistics | 00/06/12/18Z | Average and spread of temperature, 10 m and 100 m wind, pressure, 0-360 h; ECMWF's chances (24 h rain of 1-100 mm, freezing, wind 10/15 m/s, days 5-10 spells); upper-air grid (2 degrees, North America) |
+| `ifsgust-RUN.npz` | ECMWF physics ensemble (IFS ENS) | 00/12Z | Chances of gusts of 10/15/25 m/s and of 24 h rain |
+| `gefs-RUN.npz` | NOAA GEFS average and spread | 00/12Z | Temperature, dew point, wind, gusts, cloud, 6 h rain, pressure, CAPE, PWAT, 6-240 h |
+| `aigefs-RUN.npz` | NOAA AI ensemble, 31 members boiled down here | 00/12Z | Average, spread, 10th/50th/90th percentile of temperature, wind, pressure, 6 h rain; member chances, 6-384 h |
+| `hgefs-RUN.npz` | NOAA hybrid ensemble, from NOAA's own server | 00/12Z, live only | Average and spread of temperature, wind, pressure, 6 h rain, 6-240 h |
+
+Files sit in one release per month (`ens-YYYY-MM`). History: 00Z every third day (the
+stage 2 days) from mid-2025; from 2026-12-11 every run. A run that's already saved is
+skipped, so a missed day is picked up later. An old run the server doesn't have is saved
+as a small `missing` file so it isn't asked for again.
+
+Locally: `python -m ml.run ensarchive --data data --feeds gefs --runs 2026121000 --no-upload`.
+
+ECMWF data is CC BY 4.0: anything that shows numbers built from it shows the credit line.
