@@ -13,6 +13,9 @@
       see ml/mix.py), one month file at a time, oldest first.
   python -m ml.run s2build --data DIR [--max-minutes N] [--release TAG] [--part I --parts N]
       Collects the stage 2 history (rain, gusts, cloud, pressure; see ml/stage2.py).
+  python -m ml.run ensarchive --data DIR [--feeds aifs,gefs,...] [--max-minutes N] [--part I --parts N] [--runs RUN,RUN] [--no-upload]
+      Saves the stage 3 ensemble archive (ml/ensarchive.py): one file per feed per run, newest first,
+      in the ens-YYYY-MM releases. Runs already saved are skipped, so it catches up by itself.
   python -m ml.run raintrain --data DIR --out FILE
   python -m ml.run gctrain --data DIR --out FILE     (wind gusts and cloud cover, ml/gustcloud.py)
       Trains rain chance and amount (ml/rain.py) from the stage 2 history.
@@ -294,6 +297,80 @@ def s2build(a):
             f.write(str(left))
 
 
+def ensarchive(a):
+    """Save ensemble runs that aren't in the archive yet (ml/ensarchive.py), newest first."""
+    import json
+    from ml import ensarchive as ea
+    from ml import stage2 as s2
+    log = lambda m: print(m, flush=True)  # noqa: E731
+    os.makedirs(a.data, exist_ok=True)
+    stations = load_stations(os.path.join(a.data, "stations.json"), dt.date.today())
+    lats, lons = s2.load_places(stations)
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    feeds = [f for f in a.feeds.split(",") if f]
+    if a.runs:
+        todo = [(f, r) for f in feeds for r in a.runs.split(",")]
+    else:
+        todo = [(f, r) for f in feeds for r in ea.wanted_runs(f, now)]
+    have = {}
+
+    def saved(tag):
+        if tag not in have:
+            got = subprocess.run(["gh", "release", "view", tag, "--json", "assets"], capture_output=True, text=True)
+            if got.returncode != 0:
+                have[tag] = None  # no release for that month yet
+            else:
+                have[tag] = {x["name"] for x in json.loads(got.stdout or "{}").get("assets", [])}
+        return have[tag] or set()
+
+    if a.upload:
+        todo = [(f, r) for f, r in todo if ea.asset_of(f, r) not in saved(ea.release_of(r))]
+    todo.sort(key=lambda fr: fr[1], reverse=True)  # newest first: the live runs never wait on the back-fill
+    import zlib  # a run always falls in the same share, so runners working at once never repeat each other
+    todo = [fr for fr in todo if zlib.crc32(f"{fr[0]}-{fr[1]}".encode()) % a.parts == a.part]
+    log(f"ensemble archive: {len(todo)} runs to save in this share")
+    t0, left, done, sizes = time.time(), 0, 0, {}
+    for feed, run in todo:
+        if (time.time() - t0) / 60 > a.max_minutes:
+            left += 1
+            continue
+        path = os.path.join(a.data, ea.asset_of(feed, run))
+        t1 = time.time()
+        age_h = (now - dt.datetime.strptime(run, "%Y%m%d%H")).total_seconds() / 3600
+        try:
+            data = ea.RUNNERS[feed](run, lats, lons, log)
+            ea.save_run(path, feed, run, data, lats, lons)
+        except ea.Missing as e:
+            if age_h < 72 or feed == "hgefs":
+                log(f"  {feed} {run}: not on the server yet ({e}); next time")
+                continue
+            ea.save_missing(path, feed, run, str(e))
+            log(f"  {feed} {run}: not on the server; marked missing")
+        except Exception as e:  # noqa: BLE001  one bad run must not stop the rest
+            log(f"  {feed} {run}: failed ({e!r}); next time")
+            continue
+        size = os.path.getsize(path)
+        sizes.setdefault(feed, []).append(size)
+        log(f"  {feed} {run}: saved, {size / 1e6:.1f} MB, {time.time() - t1:.0f} s")
+        if a.upload:
+            tag = ea.release_of(run)
+            saved(tag)
+            if have[tag] is None:  # first file of the month: make its release
+                subprocess.run(["gh", "release", "create", tag, "--title", f"Ensemble archive {tag[4:]}", "--latest=false",
+                                "--notes", "AtmosDays AI stage 3 ensemble archive (ml/ensarchive.py). " + ea.CREDIT], check=False)
+                have[tag] = set()
+            upload_release(tag, path)
+            have[tag].add(ea.asset_of(feed, run))
+            os.remove(path)
+        done += 1
+    for feed, s in sorted(sizes.items()):
+        log(f"{feed}: {len(s)} runs, average {sum(s) / len(s) / 1e6:.1f} MB")
+    log(f"ensemble archive: {done} saved, {left} left for the next run")
+    if a.left_file:
+        with open(a.left_file, "w") as f:
+            f.write(str(left))
+
+
 def gctrain(a):
     """Train AtmosDays AI gusts and cloud cover (ml/gustcloud.py) from the stage 2 history in DIR."""
     from ml.gustcloud import train as gc_train
@@ -376,6 +453,15 @@ def main():
     sb.add_argument("--part", type=int, default=0, help="this runner's share of the months (0 to parts-1)")
     sb.add_argument("--parts", type=int, default=1)
     sb.add_argument("--left-file", default="", help="write how many month files are still to do")
+    ea = sub.add_parser("ensarchive")
+    ea.add_argument("--data", required=True)
+    ea.add_argument("--feeds", default="aifs,ifsgust,gefs,aigefs,hgefs")
+    ea.add_argument("--max-minutes", type=float, default=300)
+    ea.add_argument("--part", type=int, default=0)
+    ea.add_argument("--parts", type=int, default=1)
+    ea.add_argument("--runs", default="", help="only these runs (YYYYMMDDHH, comma separated)")
+    ea.add_argument("--no-upload", dest="upload", action="store_false", help="keep the files in DIR (a test)")
+    ea.add_argument("--left-file", default="")
     rt = sub.add_parser("raintrain")
     rt.add_argument("--data", required=True)
     rt.add_argument("--out", required=True)
@@ -396,7 +482,7 @@ def main():
     ss.add_argument("--prev", default="", help="last week's report, to add to")
     ss.add_argument("--runs", default="", help="runs to score (YYYYMMDDHH, comma separated) instead of the usual four")
     a = p.parse_args()
-    {"stormscore": stormscore, "rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"ensarchive": ensarchive, "stormscore": stormscore, "rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":
