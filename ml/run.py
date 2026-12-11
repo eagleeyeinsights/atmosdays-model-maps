@@ -326,8 +326,8 @@ def ensarchive(a):
     if a.upload:
         todo = [(f, r) for f, r in todo if ea.asset_of(f, r) not in saved(ea.release_of(r))]
     todo.sort(key=lambda fr: fr[1], reverse=True)  # newest first: the live runs never wait on the back-fill
-    import zlib  # a run always falls in the same share, so runners working at once never repeat each other
-    todo = [fr for fr in todo if zlib.crc32(f"{fr[0]}-{fr[1]}".encode()) % a.parts == a.part]
+    # a run always falls in the same share, so runners working at once never repeat each other
+    todo = [fr for fr in todo if ea.share_of(fr[0], fr[1], a.parts) == a.part]
     log(f"ensemble archive: {len(todo)} runs to save in this share")
     t0, left, done, sizes = time.time(), 0, 0, {}
     for feed, run in todo:

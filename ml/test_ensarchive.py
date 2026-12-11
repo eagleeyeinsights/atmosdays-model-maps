@@ -41,3 +41,9 @@ def test_member_stats_and_chances():
 
 def test_window():
     assert ea.window("24-48") == (24, 48) and ea.window("36") == (36, 36)
+
+
+def test_shares():
+    assert ea.share_of("aifs", "2026121100", 3) == 0 and ea.share_of("ifsgust", "2025070400", 3) == 0
+    noaa = {ea.share_of(f, r, 3) for f in ("gefs", "aigefs") for r in ea.wanted_runs("gefs")}
+    assert noaa == {1, 2}

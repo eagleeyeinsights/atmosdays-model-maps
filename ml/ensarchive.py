@@ -65,8 +65,8 @@ GLON = np.arange(-150.0, -49.99, 2.0)
 
 FEEDS = {
     #          first day with files      runs kept live   hours after the run it is complete   history?
-    "aifs":    dict(first=dt.date(2025, 7, 1), hours=(0, 6, 12, 18), ready=7, history=True),
-    "ifsgust": dict(first=dt.date(2025, 7, 1), hours=(0, 12), ready=9, history=True),
+    "aifs":    dict(first=dt.date(2025, 7, 2), hours=(0, 6, 12, 18), ready=7, history=True),
+    "ifsgust": dict(first=dt.date(2025, 7, 2), hours=(0, 12), ready=9, history=True),
     "gefs":    dict(first=dt.date(2025, 6, 1), hours=(0, 12), ready=6, history=True),
     "aigefs":  dict(first=dt.date(2025, 6, 1), hours=(0, 12), ready=7.5, history=True),
     "hgefs":   dict(first=ARCHIVE_START, hours=(0, 12), ready=7, history=False, keep_days=2),
@@ -101,6 +101,15 @@ def wanted_runs(feed, now=None):
                 out.append(t.strftime("%Y%m%d%H"))
         d += dt.timedelta(days=1)
     return sorted(set(out), reverse=True)
+
+
+def share_of(feed, run, parts):
+    """Which runner saves this run. Both ECMWF feeds go to runner 0, so only one runner at a time
+    asks ECMWF's copy for anything; the NOAA feeds are spread over the others."""
+    import zlib
+    if parts == 1 or feed in ("aifs", "ifsgust"):
+        return 0
+    return 1 + zlib.crc32(f"{feed}-{run}".encode()) % (parts - 1)
 
 
 def release_of(run):
