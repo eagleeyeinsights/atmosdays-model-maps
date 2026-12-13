@@ -389,13 +389,14 @@ def stat_run(run, lats, lons, urls, names, leads, hybrid, workers=6):
     return {"P": np.round(P, 2), "cols": np.array(cols), "leads": np.array(leads)}
 
 
-def gefs_run(run, lats, lons, log=print):
+def gefs_run(run, lats, lons, log=print, leads=None):
+    """leads: the hours to read (default: all 10 days the archive keeps)."""
     day, hh = run[:8], run[8:]
 
     def url(kind, h):
         pre = "geavg" if kind == "avg" else "gespr"
         return f"{GEFS_AWS}/gefs.{day}/{hh}/atmos/pgrb2sp25/{pre}.t{hh}z.pgrb2s.0p25.f{h:03d}"
-    return stat_run(run, lats, lons, url, GEFS_VARS, LEADS_GEFS, hybrid=False)
+    return stat_run(run, lats, lons, url, GEFS_VARS, list(leads or LEADS_GEFS), hybrid=False)
 
 
 def hgefs_run(run, lats, lons, log=print):

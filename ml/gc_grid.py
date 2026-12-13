@@ -22,7 +22,7 @@ from ml.data import LEADS
 MODEL_DIR = os.environ.get("AI_MIX_MODELS", "ml-models")
 SMOOTH_CELLS = 1.5
 
-_model, _runs = {}, {}
+_model, _runs, _side = {}, {}, {}
 _model_lock, _run_lock = threading.Lock(), threading.Lock()
 
 
@@ -81,6 +81,17 @@ def whole_run(run, pa, log=print):
         return _runs[run]
 
 
+def side_inputs(run, pa, log=print):
+    """[lead, cell, ml.confidence.SIDE] for the run: how far the single forecasts are from each other, kept from
+    the same whole-grid read (only when the range trees are loaded). None when that read failed."""
+    try:
+        whole_run(run, pa, log)
+    except Exception as e:  # noqa: BLE001  no inputs: no ranges
+        log(f"  atmosai {run}: no inputs for the ranges ({e!r})")
+        return None
+    return _side.get(run)
+
+
 def _whole_run(run, pa, log):
     from ml.gustcloud import F, FEATURES, features, predict
     from ml.mix_grid import smooth
@@ -92,6 +103,11 @@ def _whole_run(run, pa, log):
     A = inputs(run, pa, log)
     init = int(dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc).timestamp() // 3600)
     X = features(A, [init], lat.ravel(), lon.ravel())
+    from ml import conf_grid
+    _side.clear()
+    if conf_grid.load_model():
+        from ml.confidence import side
+        _side[run] = side(A[0])
     pres = load_pressure()
     if pres:
         from ml import pressure
