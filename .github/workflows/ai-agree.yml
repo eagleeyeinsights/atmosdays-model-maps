@@ -45,5 +45,7 @@ jobs:
         env:
           MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
         run: |
-          python -m ml.run agree --data data --out agree-v1.json --upload
+          python -m ml.run agree --data data --out agree-v1.json
           gh release upload ml-data agree-v1.json --clobber -R "$GITHUB_REPOSITORY"
+          # The table is saved above first, so a refused or failed send to the website loses nothing.
+          python -m ml.run agree --data data --out agree-v1.json --upload
