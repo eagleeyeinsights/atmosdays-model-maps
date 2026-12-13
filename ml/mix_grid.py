@@ -33,13 +33,17 @@ HOURS = list(range(6, 169, 6))
 RUN_HOURS = sorted(set(range(1, 49)) | set(HOURS))
 # The website reads one spot's numbers with one small read: [cell][field][hour], one byte each.
 GRID = {"west": -126.0, "south": 21.5, "step": 0.1, "nx": 600, "ny": 290,
-        "fields": ["t", "td", "ws", "pop", "rain", "wx", "gust", "sky", "mslp", "snow"],
-        "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0, "wx": 0, "gust": 0, "sky": 0, "mslp": -900, "snow": 0},  # pressure is stored as hPa - 900
-        "scales": {"rain": 100, "snow": 10},  # snow in tenths of an inch; rain is stored in hundredths of an inch (6 hours ending at each hour)
+        # tlo/thi, wlo/whi, glo/ghi: how far below / above the temperature, wind and gust numbers the 80% range reaches (ml/conf_grid.py)
+        "fields": ["t", "td", "ws", "pop", "rain", "wx", "gust", "sky", "mslp", "snow", "tlo", "thi", "wlo", "whi", "glo", "ghi"],
+        "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0, "wx": 0, "gust": 0, "sky": 0, "mslp": -900, "snow": 0,  # pressure is stored as hPa - 900
+                    "tlo": 0, "thi": 0, "wlo": 0, "whi": 0, "glo": 0, "ghi": 0},
+        # snow in tenths of an inch; rain in hundredths of an inch (6 hours ending at each hour); range reaches in fifths of a degree / mph
+        "scales": {"rain": 100, "snow": 10, "tlo": 5, "thi": 5, "wlo": 5, "whi": 5, "glo": 5, "ghi": 5},
         # 254 is the top of a byte: a stored 254 means "this much or more" (2.54+ in of rain, 25.4+ in of snow in 6 hours)
         "atLeast": {"rain": 254, "snow": 254},
         # wx (first 48 hours): what falls in the 6 hours: 0 nothing, 1 rain, 2 snow, 3 sleet, 4 freezing rain, +8 with lightning
-        "missing": 255, "units": {"t": "F", "td": "F", "ws": "mph", "pop": "%", "rain": "in", "wx": "code", "gust": "mph", "sky": "%", "mslp": "hPa", "snow": "in"}}
+        "missing": 255, "units": {"t": "F", "td": "F", "ws": "mph", "pop": "%", "rain": "in", "wx": "code", "gust": "mph", "sky": "%", "mslp": "hPa", "snow": "in",
+                                    "tlo": "F", "thi": "F", "wlo": "mph", "whi": "mph", "glo": "mph", "ghi": "mph"}}
 # Past this hour the rain maps carry no single storms (HRRR ends); the website and the app say so on those hours.
 DETAIL_THROUGH = 48
 OUTLOOK_NOTE = "Broad outlook: single storms are not drawn this far ahead."
@@ -327,6 +331,12 @@ def fields(run, h):
                 g["mslp"] = r["mslp"]
         except Exception as e:  # noqa: BLE001  gusts and cloud can't stop the other maps
             print(f"  atmosai {run} +{h}h: no gusts or cloud ({e!r})", flush=True)
+    if h in HOURS and g.get("t") is not None:
+        try:
+            from ml import conf_grid
+            g.update(conf_grid.ranges(run, h, g, grid_area()))  # additions only: the numbers above are not changed
+        except Exception as e:  # noqa: BLE001  the forecast goes out without ranges
+            print(f"  atmosai {run} +{h}h: no ranges ({e!r})", flush=True)
     if rain and show["amount"]:
         ar = area("conus")
         try:
@@ -436,6 +446,13 @@ def points_bytes(by_hour, hours=HOURS):
     rain chance, hundredths of an inch for 6-hour rain (2.54 in and more is stored as 2.54); 255 = none."""
     ny, nx, nf, nh = GRID["ny"], GRID["nx"], len(GRID["fields"]), len(hours)
     out = np.full((ny, nx, nf, nh), GRID["missing"], dtype=np.uint8)
+    # The manifest's copy of GRID says how to read the ranges, only when this file carries some.
+    GRID.pop("conf", None)
+    if any(p and p.get("tlo") is not None or p and p.get("wlo") is not None or p and p.get("glo") is not None for p in by_hour.values()):
+        from ml import conf_grid
+        info = conf_grid.manifest()
+        if info:
+            GRID["conf"] = info
     for hi, h in enumerate(hours):
         p = by_hour.get(h)
         if not p:

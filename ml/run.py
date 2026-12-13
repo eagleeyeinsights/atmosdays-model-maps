@@ -19,6 +19,9 @@
   python -m ml.run raintrain --data DIR --out FILE
   python -m ml.run gctrain --data DIR --out FILE     (wind gusts and cloud cover, ml/gustcloud.py)
       Trains rain chance and amount (ml/rain.py) from the stage 2 history.
+  python -m ml.run conftrain --data DIR --ens DIR --out FILE
+      Trains and tests the stage 3A ranges and confidence (ml/confidence.py) from the stage 2 history in
+      --data (with the airport readings obs-YEAR.npz) and the GEFS files of the ensemble archive in --ens.
   python -m ml.run stormscore --out FILE [--prev FILE] [--runs RUN,RUN]
       Scores the hourly rain maps of past runs against radar rainfall (ml/storm_score.py).
   python -m ml.run mixtrain --data DIR --model FILE --out FILE [--partial]
@@ -378,6 +381,15 @@ def gctrain(a):
     gc_train(a.data, stations, a.out, every=a.every, log=lambda m: print(m, flush=True))
 
 
+def conftrain(a):
+    """Train and test the AtmosDays AI ranges and confidence (ml/confidence.py)."""
+    from ml.confidence import train as conf_train
+    stations = load_stations(os.path.join(a.data, "stations.json"), dt.date.today())
+    conf_train(a.data, a.ens, stations, a.out, log=lambda m: print(m, flush=True), keep=a.keep or None)
+    import resource
+    print(f"peak memory {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB", flush=True)
+
+
 def prestrain(a):
     """Collect airport sea-level pressure into DIR (slp-YEAR.npz) and train AtmosDays AI pressure (ml/pressure.py)."""
     from ml import pressure
@@ -474,6 +486,11 @@ def main():
     gt.add_argument("--data", required=True)
     gt.add_argument("--out", required=True)
     gt.add_argument("--every", type=int, default=1, help="use every Nth run of each month (a quick trial)")
+    ct = sub.add_parser("conftrain")
+    ct.add_argument("--data", required=True)
+    ct.add_argument("--ens", required=True, help="folder with the archive's gefs-RUN.npz files")
+    ct.add_argument("--out", required=True)
+    ct.add_argument("--keep", default="", help="a folder for the held-back ranges of every row (to draw or re-score them)")
     rl = sub.add_parser("rainlive")
     rl.add_argument("--data", required=True)
     rl.add_argument("--release", default="")
@@ -482,7 +499,7 @@ def main():
     ss.add_argument("--prev", default="", help="last week's report, to add to")
     ss.add_argument("--runs", default="", help="runs to score (YYYYMMDDHH, comma separated) instead of the usual four")
     a = p.parse_args()
-    {"ensarchive": ensarchive, "stormscore": stormscore, "rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"conftrain": conftrain, "ensarchive": ensarchive, "stormscore": stormscore, "rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":
