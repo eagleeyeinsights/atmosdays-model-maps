@@ -93,10 +93,13 @@ def ranges(run, h, g, pa, log=print):
     X = features(sd[li], f, ge[li], np.full(n, h), np.full(n, init), lon.ravel(), 1)
     blank = ~np.isfinite(f).all(axis=1) | ~np.isfinite(ge[li][:, G["t_sd"]])
     out = {}
+    b3 = set(g.get("stage1") or {})          # the fields whose number is stage 3B's on this run (ml/mix3b_grid.py)
     for v, (lo_name, hi_name) in OUT.items():
         if not m.passes.get(v):
             continue
-        below, above = m.ranges(v, X, f[:, FIELDS.index(v)], li)
+        if v in b3 and not getattr(m, "b3_passes", {}).get(v):
+            continue                         # no ranges proven around a 3B number: none rather than a wrong one
+        below, above = m.ranges(v, X, f[:, FIELDS.index(v)], li, b3=True) if v in b3 else m.ranges(v, X, f[:, FIELDS.index(v)], li)
         # trees step from cell to cell: soften the two reaches a little, like the forecast's own corrections
         below, above = smooth(np.where(blank, np.nan, below), ny, nx), smooth(np.where(blank, np.nan, above), ny, nx)
         if v in ("ws", "gust"):
@@ -110,7 +113,15 @@ def manifest():
     m = load_model()
     if not m:
         return None
-    return {"level": 80, "fields": {v: list(names) for v, names in OUT.items() if m.passes.get(v)},
+    info = {"level": 80, "fields": {v: list(names) for v, names in OUT.items() if m.passes.get(v)},
             "cuts": {v: m.cuts[v] for v in OUT if m.passes.get(v) and v in m.cuts},
             "dayCuts": {v: m.day_cuts[v] for v in OUT if m.passes.get(v) and v in m.day_cuts},
             "trainedThrough": m.trained_through}
+    from ml import mix3b_grid
+    for v in OUT:                             # where the number is stage 3B's, High / Moderate / Low are cut on its own ranges
+        if v in info["fields"] and mix3b_grid.delivers().get(v) and getattr(m, "b3", {}).get(v):
+            if m.b3[v].get("cuts"):
+                info["cuts"][v] = m.b3[v]["cuts"]
+            if m.b3[v].get("dayCuts"):
+                info["dayCuts"][v] = m.b3[v]["dayCuts"]
+    return info

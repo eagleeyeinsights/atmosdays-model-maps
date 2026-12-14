@@ -19,13 +19,19 @@
   python -m ml.run raintrain --data DIR --out FILE
   python -m ml.run gctrain --data DIR --out FILE     (wind gusts and cloud cover, ml/gustcloud.py)
       Trains rain chance and amount (ml/rain.py) from the stage 2 history.
-  python -m ml.run conftrain --data DIR --ens DIR --out FILE
+  python -m ml.run conftrain --data DIR --ens DIR --out FILE [--b3 FILE]
       Trains and tests the stage 3A ranges and confidence (ml/confidence.py) from the stage 2 history in
       --data (with the airport readings obs-YEAR.npz) and the GEFS files of the ensemble archive in --ens.
   python -m ml.run stormscore --out FILE [--prev FILE] [--runs RUN,RUN]
       Scores the hourly rain maps of past runs against radar rainfall (ml/storm_score.py).
   python -m ml.run mixtrain --data DIR --model FILE --out FILE [--partial]
       Trains the mix (needs the place-learning model FILE for its GFS correction).
+  python -m ml.run mix3btrain --data DIR --model FILE --out FILE [--keep DIR]
+      Tests stage 3B (ml/mix3b.py) forward in time against the stage 1 recipe, writes the public report and
+      trains the trees that ship. --data holds the stage 2 history, the airport readings, the stage 1 mix rows
+      and the place-learning chunks; --model is the place-learning model in LightGBM's format (local-v1.native.json).
+  python -m ml.run record --data DIR [--release TAG] [--max-parts N]
+      Keeps each model's recent record on the map against NOAA's analysis (ml/record.py), for the 3B trees.
 """
 from __future__ import annotations
 
@@ -385,9 +391,47 @@ def conftrain(a):
     """Train and test the AtmosDays AI ranges and confidence (ml/confidence.py)."""
     from ml.confidence import train as conf_train
     stations = load_stations(os.path.join(a.data, "stations.json"), dt.date.today())
-    conf_train(a.data, a.ens, stations, a.out, log=lambda m: print(m, flush=True), keep=a.keep or None)
+    conf_train(a.data, a.ens, stations, a.out, log=lambda m: print(m, flush=True), keep=a.keep or None, b3=a.b3 or None)
     import resource
     print(f"peak memory {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB", flush=True)
+
+
+def mix3btrain(a):
+    """Test and train AtmosDays AI stage 3B (ml/mix3b.py)."""
+    from ml.mix3b import train as b3_train
+    stations = load_stations(os.path.join(a.data, "stations.json"), dt.date.today())
+    b3_train(a.data, a.model, stations, a.out, log=lambda m: print(m, flush=True), keep=a.keep or None)
+    import resource
+    print(f"peak memory {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB", flush=True)
+
+
+def record(a):
+    """Keep each model's recent record at every map cell (ml/record.py): the missing run parts, then the
+    records that today's and tomorrow's map runs read."""
+    import numpy as np
+    from ml import mix3b, mix3b_grid, mix_grid
+    from ml import record as rec
+    log = lambda m: print(m, flush=True)  # noqa: E731
+    os.makedirs(a.data, exist_ok=True)
+    stations = load_stations(os.path.join(a.data, "stations.json"), dt.date.today())
+    pa = mix_grid.grid_area()
+    lat, lon = np.meshgrid(pa.lats, pa.lons, indexing="ij")
+    corrected = None
+    if "ai" in mix3b.VOICES:
+        if not mix_grid.load_models():
+            print("record: the place-learning trees are not here (no model files); nothing made", flush=True)
+            return
+        corrected = lambda A, init_h: mix3b_grid.corrected(  # noqa: E731
+            dt.datetime.fromtimestamp(int(init_h[0]) * 3600, dt.timezone.utc).strftime("%Y%m%d%H"), A, pa, log)
+    upload = (lambda path: upload_release(a.release, path)) if a.release else None
+    wrote = rec.daily(a.data, stations, mix_grid.GRID, lat.ravel(), lon.ravel(), corrected, max_parts=a.max_parts, upload=upload, log=log)
+    print(f"record: wrote {', '.join(wrote) or 'nothing new'}", flush=True)
+    if a.release:
+        got = subprocess.run(["gh", "release", "view", a.release, "--json", "assets"], capture_output=True, text=True)
+        import json
+        names = [x["name"] for x in json.loads(got.stdout or "{}").get("assets", [])]
+        for name in rec.outdated(names, dt.date.today()):
+            subprocess.run(["gh", "release", "delete-asset", a.release, name, "--yes"], check=False)
 
 
 def prestrain(a):
@@ -491,6 +535,16 @@ def main():
     ct.add_argument("--ens", required=True, help="folder with the archive's gefs-RUN.npz files")
     ct.add_argument("--out", required=True)
     ct.add_argument("--keep", default="", help="a folder for the held-back ranges of every row (to draw or re-score them)")
+    ct.add_argument("--b3", default="", help="the stage 3B test's forecasts (mix3b-held.npz): also fit and check the ranges around the 3B number")
+    b3 = sub.add_parser("mix3btrain")
+    b3.add_argument("--data", required=True)
+    b3.add_argument("--model", required=True, help="the place-learning model in LightGBM's format (local-v1.native.json)")
+    b3.add_argument("--out", required=True)
+    b3.add_argument("--keep", default="", help="a folder for the test's forecasts of every row")
+    rc = sub.add_parser("record")
+    rc.add_argument("--data", required=True)
+    rc.add_argument("--release", default="")
+    rc.add_argument("--max-parts", type=int, default=24, help="at most this many run parts in one go (each is one run read on the whole grid)")
     rl = sub.add_parser("rainlive")
     rl.add_argument("--data", required=True)
     rl.add_argument("--release", default="")
@@ -499,7 +553,7 @@ def main():
     ss.add_argument("--prev", default="", help="last week's report, to add to")
     ss.add_argument("--runs", default="", help="runs to score (YYYYMMDDHH, comma separated) instead of the usual four")
     a = p.parse_args()
-    {"conftrain": conftrain, "ensarchive": ensarchive, "stormscore": stormscore, "rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"mix3btrain": mix3btrain, "record": record, "conftrain": conftrain, "ensarchive": ensarchive, "stormscore": stormscore, "rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":

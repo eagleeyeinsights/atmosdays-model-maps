@@ -306,6 +306,14 @@ def fields(run, h):
     from render_models import area
     from ml import gc_grid, rain_grid, storm_grid
     g = mixed(run, h) if h in HOURS else {}
+    if h in HOURS and g.get("t") is not None:
+        try:  # stage 3B: its temperature / dew point where they passed every gate; stage 1's stay everywhere else
+            from ml import mix3b_grid
+            b3 = mix3b_grid.hour(run, h, grid_area())
+            if b3:  # g["stage1"]: what stage 1 said for the fields 3B replaced (the ranges need to know whose number it is)
+                g["stage1"] = mix3b_grid.replace(g, b3, log=(lambda m: print(f"  atmosai {run} +{h}h: {m}", flush=True)) if h in (24, 120) else None)
+        except Exception as e:  # noqa: BLE001  3B can't stop the maps
+            print(f"  atmosai {run} +{h}h: no 3B ({e!r})", flush=True)
     out, rain, show = {}, None, rain_grid.shown()
     if show["chance"]:
         try:
@@ -453,6 +461,12 @@ def points_bytes(by_hour, hours=HOURS):
         info = conf_grid.manifest()
         if info:
             GRID["conf"] = info
+    GRID.pop("b3", None)
+    if any(p and p.get("stage1") for p in by_hour.values()):
+        from ml import mix3b_grid
+        info = mix3b_grid.manifest()   # which numbers are stage 3B's, how it tested, each model's recent record
+        if info:
+            GRID["b3"] = info
     for hi, h in enumerate(hours):
         p = by_hour.get(h)
         if not p:

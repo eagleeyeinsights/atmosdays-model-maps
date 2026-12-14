@@ -430,11 +430,18 @@ class Model:
             if self.passes.get(v):
                 self.fields[v] = (lgb.Booster(model_str=d["lo"]), lgb.Booster(model_str=d["hi"]),
                                   np.array(d["dlo"], dtype=np.float32), np.array(d["dhi"], dtype=np.float32))
+        # Stage 3B (ml/mix3b.py): the same trees straightened around the 3B number, for the fields whose number 3B replaces.
+        b3 = native.get("b3") or {}
+        self.b3_passes = {v: bool((b3.get("passes") or {}).get(v)) for v in FIELDS}
+        self.b3 = {v: {"dlo": np.array(d["dlo"], dtype=np.float32), "dhi": np.array(d["dhi"], dtype=np.float32),
+                       "cuts": d.get("cuts"), "dayCuts": d.get("dayCuts")} for v, d in (b3.get("fields") or {}).items()}
 
-    def ranges(self, v, X, f, li):
+    def ranges(self, v, X, f, li, b3=False):
         """(below, above): how far under and over the forecast number the delivered range reaches (both >= 0).
-        li = index of the lead in LEADS (one number or one per row)."""
+        li = index of the lead in LEADS (one number or one per row). b3: the number is stage 3B's."""
         lo_b, hi_b, dlo, dhi = self.fields[v]
+        if b3:
+            dlo, dhi = self.b3[v]["dlo"], self.b3[v]["dhi"]
         lo = lo_b.predict(X) + dlo[li]
         hi = hi_b.predict(X) + dhi[li]
         return reaches(np.minimum(lo, hi), np.maximum(lo, hi), f, v)
@@ -477,6 +484,66 @@ def load_delivered(data, init, n_air):
             if r is not None and l is not None and s < n_air:
                 D[r, l, s] = row[[c["mix_t"], c["mix_td"], c["mix_ws"]]]
     return D
+
+
+def load_b3(path, init, n_air):
+    """The stage 3B test's forecasts (ml/mix3b.py keeps them as mix3b-held.npz), lined up with the history runs:
+    (D[run, lead, airport, (t, td, ws)], new[airport]). t and td are 3B's, wind is the stage 1 recipe's (3B's wind
+    is not on the maps), each from trees that only saw earlier runs. At the `new` airports neither those trees nor
+    their corrected GFS ever saw the place: the forecast a customer's spot gets. NaN for runs outside that test."""
+    with np.load(path) as z:
+        at = {int(h): i for i, h in enumerate(z["init"])}
+        D = np.full((len(init), NL, n_air, 3), np.nan, dtype=np.float32)
+        for i, h in enumerate(init):
+            j = at.get(int(h))
+            if j is not None:
+                D[i, :, :, :2] = z["b3"][j][:, :n_air, :2]
+                D[i, :, :, 2] = z["stage1"][j][:, :n_air, 2]
+        new = np.arange(n_air) % int(z["new_every"]) == 0
+    return D, new
+
+
+def b3_table(H, D, new, gust, lons, n_air, mode):
+    """The new places with the 3B test's forecast as the number (far = 1): the rows the ranges around a 3B number are
+    straightened and judged on. mode "air": temperature, dew point, wind against the airport's readings; "all": gusts
+    against NOAA's analysis, with the 3B numbers among the inputs. None when the test and the GEFS runs don't overlap."""
+    era = H["era"]
+    run_id, lead, place, init, lon = _rows(len(era), n_air, H["init"][era], lons)
+    d = D[era].reshape(-1, 3)
+    keep = new[place] & np.isfinite(d[:, 0])
+    if keep.sum() < 20 * MIN_ROWS:
+        return None
+    f = np.column_stack([d, gust[:, :, :n_air].reshape(-1)])[keep]
+    X = features(side(H["B"][:, :, :n_air]).reshape(-1, len(SIDE))[keep], f, H["GE"][:, :, :n_air].reshape(-1, len(GEFS_IN))[keep],
+                 lead[keep], init[keep], lon[keep], 1)
+    if mode == "air":
+        fc, r = f[:, :3], H["obs"][era].reshape(-1, 3)[keep] - f[:, :3]
+    else:
+        fc, r = f[:, 3:4], (H["Yg"][:, :, :n_air].reshape(-1)[keep] - f[:, 3])[:, None]
+    return {"X": X, "f": fc, "r": r, "run": run_id[keep], "lead": lead[keep], "place": place[keep], "valid": (init + lead)[keep],
+            "far": np.ones(int(keep.sum()), dtype=np.int8)}
+
+
+def b3_report(v, vi, E, o, fold, own):
+    """One field's ranges on the 3B rows against the same checks. own = the field's number becomes 3B's, so its
+    ranges are straightened on these rows; otherwise the usual straightening is kept and only the inputs changed.
+    (report, what the map job needs or None)"""
+    kind = "own" if own else "std"
+    r = E["r"][:, vi]
+    hw = (o[kind]["below"] + o[kind]["above"]) / 2
+    rep = score_ranges(o[kind]["lo"], o[kind]["hi"], r, E["lead"], E["valid"], fold, E["place"] % 5 == fold, E["far"], hw)
+    checks = gates(rep)
+    main = np.isfinite(r) & np.isfinite(o["rawlo"])
+    days = day_tiers(hw[main], r[main], E["run"][main], E["place"][main], E["lead"][main], E["valid"][main])
+    if days:
+        checks["dayTiersInOrder"] = not days["outOfOrderDays"] and not days["outOfOrderSeasons"]
+    out = {"straightenedOn": "the 3B test's own rows" if own else "the stand-in forecast's rows (as shipped)", "runs": int(len(np.unique(E["run"][main]))),
+           "ranges": rep, "checks": checks, "dayTiers": days, "passes": all(checks.values())}
+    if not own:
+        return out, None
+    dlo, dhi = offsets(o["rawlo"][main], o["rawhi"][main], r[main], E["lead"][main], E["f"][main, vi], v)
+    return out, {"dlo": [round(float(x), 3) for x in dlo], "dhi": [round(float(x), 3) for x in dhi], "cuts": rep["tiers"]["cuts"],
+                 "dayCuts": days["cuts"] if days else None}
 
 
 def load(data, ens, lats, lons, n_air, log=print):
@@ -680,17 +747,25 @@ def _fit_edges(X, r, rows, mode):
     return [lgb.train(dict(p, alpha=q), lgb.Dataset(X[rows], r[rows], feature_name=FEATURES), ROUNDS) for q in (0.1, 0.9)]
 
 
-def cross_validate(T, fields, mode, init_era, log=print, share=1.0, emos=True):
+def cross_validate(T, fields, mode, init_era, log=print, share=1.0, emos=True, extra=None):
     """Held-back ranges for every row of T, five times: trees fitted on three sets of two-week blocks (an 8-day
     gap around the others, and one place in five never shown), straightened on the fourth, scored on the fifth.
     Returns {field: {method: {"lo", "hi" (as a customer reads them, relative to the forecast), "below", "above" (the stored
-    reaches), "rawlo", "rawhi" (before straightening)}}} and the fold of each row."""
+    reaches), "rawlo", "rawhi" (before straightening)}}} and the fold of each row.
+    extra: more rows laid out like T (the stage 3B rows, b3_table) that get the same trees' held-back ranges but are
+    never learned from: straightened on their own fourth set ("own") and with T's straightening ("std"). Then a
+    third and fourth value come back: {field: {"own": {...}, "std": {...}, "rawlo", "rawhi"}} and their folds."""
     fold_run = folds(init_era)
     fold = fold_run[T["run"]]
     rng = np.random.default_rng(7)
     sample = rng.random(len(fold)) < share
     methods = ("lgbm", "emos") if emos else ("lgbm",)
     out = {v: {m: {k: np.full(len(fold), np.nan, dtype=np.float32) for k in ("lo", "hi", "below", "above", "rawlo", "rawhi")} for m in methods} for v in fields}
+    if extra is not None:
+        fold_x = fold_run[extra["run"]]
+        blank = lambda: np.full(len(fold_x), np.nan, dtype=np.float32)  # noqa: E731
+        out_x = {v: {"own": {k: blank() for k in ("lo", "hi", "below", "above")}, "std": {k: blank() for k in ("lo", "hi", "below", "above")},
+                     "rawlo": blank(), "rawhi": blank()} for v in fields}
     for k in range(5):
         cal_k = (k + 1) % 5
         te = fold == k
@@ -719,6 +794,19 @@ def cross_validate(T, fields, mode, init_era, log=print, share=1.0, emos=True):
             for m in methods:
                 a, b = raw[m]
                 dlo, dhi = offsets(a[main_ca], b[main_ca], r[main_ca], T["lead"][main_ca], f[main_ca], v)
+                if m == "lgbm" and extra is not None:
+                    tx, cx = fold_x == k, (fold_x == cal_k) & ~near(init_era, k)[extra["run"]]
+                    rx, fx, lx = extra["r"][:, vi], extra["f"][:, vi], extra["lead"]
+                    ax, bx = blank(), blank()
+                    ax[tx | cx], bx[tx | cx] = lo_b.predict(extra["X"][tx | cx]), hi_b.predict(extra["X"][tx | cx])
+                    ox = out_x[v]
+                    ox["rawlo"][tx], ox["rawhi"][tx] = ax[tx], bx[tx]
+                    lix = np.searchsorted(LEADV, lx[tx])
+                    for kind, (d0, d1) in (("own", offsets(ax[cx], bx[cx], rx[cx], lx[cx], fx[cx], v)), ("std", (dlo, dhi))):
+                        lo, hi = ax[tx] + d0[lix], bx[tx] + d1[lix]
+                        below, above = reaches(np.minimum(lo, hi), np.maximum(lo, hi), fx[tx], v)
+                        ox[kind]["lo"][tx], ox[kind]["hi"][tx] = shown(below, above, fx[tx], v)
+                        ox[kind]["below"][tx], ox[kind]["above"][tx] = below, above
                 lo, hi = a[te] + dlo[li], b[te] + dhi[li]
                 below, above = reaches(np.minimum(lo, hi), np.maximum(lo, hi), f[te], v)
                 lo, hi = shown(below, above, f[te], v)
@@ -727,15 +815,22 @@ def cross_validate(T, fields, mode, init_era, log=print, share=1.0, emos=True):
                 okr = np.isfinite(r[te]) & (T["far"][te] == 1)
                 line.append(f"{m} holds {np.mean((r[te][okr] >= lo[okr]) & (r[te][okr] <= hi[okr])):.3f}, score {interval_score(lo[okr], hi[okr], r[te][okr]).mean():.3f}")
             log(f"  {v}, block set {k}: " + "; ".join(line))
+    if extra is not None:
+        return out, fold, out_x, fold_x
     return out, fold
 
 
 # ---- training ---------------------------------------------------------------------------
 
-def train(data, ens, stations, out_path, log=print, keep=None):
+B3_OWN = ("t", "td")       # the fields whose number stage 3B replaces: their ranges are straightened around the 3B number
+
+
+def train(data, ens, stations, out_path, log=print, keep=None, b3=None):
     """Fit, test and save. out_path gets the trees; the report (public) goes next to it as *-report.json.
     keep = a folder for the held-back ranges of every row (held-air.npz, held-all.npz), to draw or re-score them;
-    the stand-in forecasts are saved there too (stand-in.npz) and read back when the same runs are trained again."""
+    the stand-in forecasts are saved there too (stand-in.npz) and read back when the same runs are trained again.
+    b3 = the stage 3B test's forecasts (mix3b-held.npz): the ranges are then also straightened around the 3B number
+    and put through the same checks on those rows (report "b3"); a 3B number goes on the maps only with them."""
     from ml.stage2 import load_places
     lats, lons = load_places(stations)
     n_air = len(stations)
@@ -759,10 +854,21 @@ def train(data, ens, stations, out_path, log=print, keep=None):
         log(f"stand-in {v}: " + "; ".join(f"{n} {'/'.join(str(x) for k, x in r.items() if k != 'rows')}" for n, r in d.items()))
     report, native = {}, {"features": FEATURES, "fields": {}, "passes": {}, "cuts": {}, "dayCuts": {}, "trainedThrough": last.isoformat()}
     spot = None
+    D3 = load_b3(b3, init, n_air) if b3 and os.path.exists(b3) else None
+    b3_rep, b3_fields = {}, {}
     for mode, fields in (("air", AIR_FIELDS), ("all", ["gust"])):
         T = air_table(H, seen, unseen, gust, lons, n_air) if mode == "air" else all_table(H, seen, other, gust, lons, n_air)
         log(f"{mode}: {len(T['lead']):,} rows")
-        cv, fold = cross_validate(T, fields, mode, init_era, log, share=1.0 if mode == "air" else GUST_SHARE)
+        E = b3_table(H, D3[0], D3[1], gust, lons, n_air, mode) if D3 else None
+        got = cross_validate(T, fields, mode, init_era, log, share=1.0 if mode == "air" else GUST_SHARE, extra=E)
+        cv, fold = got[:2]
+        if E is not None:
+            for vi, v in enumerate(fields):
+                b3_rep[v], keepers = b3_report(v, vi, E, got[2][v], got[3], v in B3_OWN)
+                if keepers:
+                    b3_fields[v] = keepers
+                rr = b3_rep[v]["ranges"]
+                log(f"3B rows, {v} ({b3_rep[v]['straightenedOn']}): holds {rr['covers']} over {rr['rows']:,} rows, width {rr['width']}; checks {b3_rep[v]['checks']}")
         newp = T["place"] % 5 == fold   # in each block set, the places its range trees never saw
         if mode == "all":
             newp &= True
@@ -799,10 +905,18 @@ def train(data, ens, stations, out_path, log=print, keep=None):
                                 **{k: T[k] for k in ("lead", "place", "far", "r", "f")},
                                 **{f"{v}_{m}_{e}": o[e] for v in fields for m, o in cv[v].items() for e in ("lo", "hi", "below", "above")})
         del T, cv
+    if b3_rep:
+        # A 3B number goes on the maps only if its own ranges pass and the wind and gust ranges still pass with it among their inputs.
+        side_ok = all(b3_rep[v]["passes"] for v in b3_rep if v not in B3_OWN)
+        native["b3"] = {"fields": b3_fields, "passes": {v: bool(b3_rep[v]["passes"] and side_ok and v in b3_fields) for v in B3_OWN if v in b3_rep}}
+        log(f"ranges around the 3B number: {native['b3']['passes']}")
     model = {"version": 1, "kind": "80% ranges and High / Moderate / Low confidence for the AtmosDays AI forecast (LightGBM quantile regression; EMOS as the reference)",
              "trained": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "from": first.isoformat(), "trainedThrough": last.isoformat(),
              "runs": int(len(era)), "level": LEVEL, "gate": list(GATE), "recentGate": list(RECENT_GATE), "gapDays": GAP_DAYS, "features": FEATURES, "credit": ECMWF_CREDIT,
              "standIn": standin, "delivered": spot, "report": report,
+             **({"b3": {"what": "The same range trees around the stage 3B number, on the 3B test's forecasts at the airports no trees ever saw "
+                                "(ml/mix3b.py): held back the same way, straightened on those rows for the fields whose number 3B replaces.",
+                        "report": b3_rep, "passes": native["b3"]["passes"]}} if b3_rep else {}),
              "counted": "A range holds a reading when the reading lies between the two whole numbers the forecast card prints (edges included).",
              "limits": ["The history holds the 00Z run of every third day; 12Z runs are not in it.",
                         "Only the 6-hourly forecasts are scored. A day's high and low on the forecast card fall between them, so their ranges are not scored here.",

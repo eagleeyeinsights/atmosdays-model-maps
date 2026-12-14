@@ -1,0 +1,56 @@
+name: AtmosDays AI - each model's recent record on the map
+
+# For the stage 3B trees (ml/mix3b.py): how far off each forecast model has run lately at every spot of
+# the map, against NOAA's hourly surface analysis (ml/record.py). Each day the 00Z run of two days ago
+# has had its first 48 hours analysed: this reads that run's five forecasts and the analysis on the whole
+# grid, saves its part, and adds the last ten parts up into the record that tomorrow's map runs read.
+# A day that is skipped is caught up by the next run (the first run back-fills the last 30 days).
+# Everything is public NOAA and ECMWF open data; the files sit in the `ai-record` release.
+on:
+  schedule:
+    - cron: '40 9 * * *'    # the analysis of the hour that ended at 00Z is posted by about 07Z
+    - cron: '40 15 * * *'   # a second try, in case the first was skipped or the analysis was late
+  workflow_dispatch:
+    inputs:
+      max_parts:
+        description: 'At most this many run parts (each is one run read on the whole grid)'
+        default: '24'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-record
+  cancel-in-progress: false
+
+jobs:
+  record:
+    if: github.repository == 'eagleeyeinsights/atmosdays-model-maps'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
+      AI_MIX_MODELS: ml-models
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Get the place-learning trees and the airports
+        run: |
+          mkdir -p ml-models record
+          gh release view ai-record -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create ai-record -R "$GITHUB_REPOSITORY" --title "AtmosDays AI: each model's recent record" --notes "How far off each forecast model has run over the last 30 days at every 0.1 degree spot of the lower 48, against NOAA's URMA surface analysis (ml/record.py). Public NOAA and ECMWF open data. Contains ECMWF AIFS and IFS data, © ECMWF, CC BY 4.0."
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D ml-models --clobber -p 'local-v1.native.json.enc' -p 'mix-v1.native.json.enc'
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D record --clobber -p 'stations.json'
+          [ -n "$MODELS_UPLOAD_KEY" ] || { echo "no upload key here: nothing made"; exit 0; }
+          for f in ml-models/*.enc; do
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:MODELS_UPLOAD_KEY -in "$f" -out "${f%.enc}" || rm -f "${f%.enc}"
+          done
+      - name: Keep the record
+        run: python -m ml.run record --data record --release ai-record --max-parts "${{ inputs.max_parts || '24' }}"
