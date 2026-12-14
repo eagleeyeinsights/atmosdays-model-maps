@@ -118,11 +118,16 @@ same way on the same rows. A field replaces the stage 1 number on the maps only 
 no lead group measurably worse, the known airports not measurably worse, still ahead since NOAA's NBM
 v5.0, ahead on the newest six weeks held out of all training, not measurably worse with any one model
 or the record missing. The ranges of stage 3A are straightened again around the 3B number and must
-pass their own checks on the 3B test's forecasts (`--b3` of `conftrain`). The public report is
+pass their own checks on the 3B test's forecasts (`--b3` of `conftrain`). On those forecasts the check
+"places the range trees never saw" is a small slice (one set of two-week blocks at one airport in
+five, about 17 runs), where ranges that pass over the whole history can sit just outside 77-83%. So
+there each lead group passes when it is inside 77-83%, or no further from 80% than today's ranges
+are on the same rows plus half a point; the report prints both. The public report is
 `mix3b-v1.native-report.json` in the `ml-data` release.
 
 Wind is held on the stage 1 number (`HELD` in `ml/mix3b.py`): in the first full test it gained 0.8%,
 under the 2% asked.
 
 `AI_3B=shadow` on the map job works 3B out and logs how far it is from stage 1 without putting it on
-the maps; `AI_3B=off` skips it.
+the maps; `AI_3B=off` skips it. The map workflow reads it from the repository variable `AI_3B`
+(Settings, Variables), so 3B can be switched back to stage 1 without a code change.

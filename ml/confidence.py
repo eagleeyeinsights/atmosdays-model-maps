@@ -294,13 +294,26 @@ def score_ranges(lo, hi, r, lead, valid, fold, new_place, far, hw=None):
     return out
 
 
-def gates(rep):
-    """{check: passed} for one field's report (score_ranges)."""
+LIKE_SLACK = 0.005
+
+
+def gates(rep, today=None):
+    """{check: passed} for one field's report (score_ranges).
+    today = {lead group: share held} for the ranges that ship now on exactly the rows the "newPlaces" check reads.
+    Given for the stage 3B rows, where that check is one block set at one airport in five (about 17 runs), a slice
+    on which even ranges that pass every check over the whole history can sit outside the gate. A lead group then
+    also passes when it is no further from the level than today's ranges are on the same rows, plus LIKE_SLACK."""
     inband = lambda x: x is not None and GATE[0] <= x <= GATE[1]  # noqa: E731
+    level = LEVEL / 100
+
+    def new_ok(name, x):
+        if inband(x) or x is None or today is None or today.get(name) is None:
+            return inband(x)
+        return abs(x - level) <= abs(today[name] - level) + LIKE_SLACK
     return {"everyLead": all(inband(x) for x in rep["byLead"].values()),
             "tiersInOrder": not rep["tiers"]["outOfOrderLeads"] and not rep["tiers"]["outOfOrderSeasons"]
             and _ordered(rep["tiers"]["miss"]) and None not in rep["tiers"]["miss"],
-            "newPlaces": all(inband(x) for x in rep["newPlaces"]["byLead"].values()),
+            "newPlaces": all(new_ok(name, x) for name, x in rep["newPlaces"]["byLead"].items()),
             "recent": rep["recent"]["covers"] is None or RECENT_GATE[0] <= rep["recent"]["covers"] <= RECENT_GATE[1]}
 
 
@@ -524,15 +537,36 @@ def b3_table(H, D, new, gust, lons, n_air, mode):
             "far": np.ones(int(keep.sum()), dtype=np.int8)}
 
 
-def b3_report(v, vi, E, o, fold, own):
+def same_rows_today(T, o, vi, fold, E, fold_x):
+    """{lead group: share held} for today's held-back ranges (o = cross_validate's for one field and method, on T) on
+    the rows the 3B "newPlaces" check reads: the same runs and airports, the forecast that never saw the airport,
+    and only where the range trees never saw the airport either."""
+    newx = E["place"] % 5 == fold_x
+    r = T["r"][:, vi]
+    m = ((T["far"] == 1) & (T["place"] % 5 == fold) & np.isin(T["place"], np.unique(E["place"][newx])) & np.isin(T["run"], np.unique(E["run"][newx]))
+         & np.isfinite(r) & np.isfinite(o["lo"]) & np.isfinite(o["hi"]))
+    inside = (r >= o["lo"]) & (r <= o["hi"])
+    out = {}
+    for a, b, name in LEAD_BUCKETS:
+        g = m & (T["lead"] >= a) & (T["lead"] <= b)
+        out[name] = round(float(inside[g].mean()), 4) if g.sum() >= MIN_ROWS else None
+    return out
+
+
+def b3_report(v, vi, E, o, fold, own, today=None):
     """One field's ranges on the 3B rows against the same checks. own = the field's number becomes 3B's, so its
     ranges are straightened on these rows; otherwise the usual straightening is kept and only the inputs changed.
+    today = same_rows_today(): what the "newPlaces" check is held against on these rows (see gates).
     (report, what the map job needs or None)"""
     kind = "own" if own else "std"
     r = E["r"][:, vi]
     hw = (o[kind]["below"] + o[kind]["above"]) / 2
     rep = score_ranges(o[kind]["lo"], o[kind]["hi"], r, E["lead"], E["valid"], fold, E["place"] % 5 == fold, E["far"], hw)
-    checks = gates(rep)
+    checks = gates(rep, today)
+    if today is not None:
+        rep["newPlaces"]["todaySameRows"] = today
+        rep["newPlaces"]["rule"] = (f"each lead group inside {GATE[0]:.2f} to {GATE[1]:.2f}, or no further from {LEVEL / 100:.2f} than today's ranges "
+                                    f"on the same rows plus {LIKE_SLACK}")
     main = np.isfinite(r) & np.isfinite(o["rawlo"])
     days = day_tiers(hw[main], r[main], E["run"][main], E["place"][main], E["lead"][main], E["valid"][main])
     if days:
@@ -864,11 +898,17 @@ def train(data, ens, stations, out_path, log=print, keep=None, b3=None):
         cv, fold = got[:2]
         if E is not None:
             for vi, v in enumerate(fields):
-                b3_rep[v], keepers = b3_report(v, vi, E, got[2][v], got[3], v in B3_OWN)
+                b3_rep[v], keepers = b3_report(v, vi, E, got[2][v], got[3], v in B3_OWN, same_rows_today(T, cv[v]["lgbm"], vi, fold, E, got[3]))
                 if keepers:
                     b3_fields[v] = keepers
                 rr = b3_rep[v]["ranges"]
                 log(f"3B rows, {v} ({b3_rep[v]['straightenedOn']}): holds {rr['covers']} over {rr['rows']:,} rows, width {rr['width']}; checks {b3_rep[v]['checks']}")
+                log(f"  places the range trees never saw, by lead group: {rr['newPlaces']['byLead']}; today's ranges on the same rows: {rr['newPlaces']['todaySameRows']}")
+            if keep:
+                os.makedirs(keep, exist_ok=True)
+                np.savez_compressed(os.path.join(keep, f"held-b3-{mode}.npz"), init=init_era[E["run"]], fields=np.array(fields), fold=got[3],
+                                    **{k: E[k] for k in ("lead", "place", "r", "f")},
+                                    **{f"{v}_{kind}_{e}": got[2][v][kind][e] for v in fields for kind in ("own", "std") for e in ("lo", "hi", "below", "above")})
         newp = T["place"] % 5 == fold   # in each block set, the places its range trees never saw
         if mode == "all":
             newp &= True
@@ -915,7 +955,9 @@ def train(data, ens, stations, out_path, log=print, keep=None, b3=None):
              "runs": int(len(era)), "level": LEVEL, "gate": list(GATE), "recentGate": list(RECENT_GATE), "gapDays": GAP_DAYS, "features": FEATURES, "credit": ECMWF_CREDIT,
              "standIn": standin, "delivered": spot, "report": report,
              **({"b3": {"what": "The same range trees around the stage 3B number, on the 3B test's forecasts at the airports no trees ever saw "
-                                "(ml/mix3b.py): held back the same way, straightened on those rows for the fields whose number 3B replaces.",
+                                "(ml/mix3b.py): held back the same way, straightened on those rows for the fields whose number 3B replaces. "
+                                "On these rows the check on places the range trees never saw is one block set at one airport in five, so each lead group "
+                                "is held against today's ranges on the same rows (newPlaces.todaySameRows and newPlaces.rule).",
                         "report": b3_rep, "passes": native["b3"]["passes"]}} if b3_rep else {}),
              "counted": "A range holds a reading when the reading lies between the two whole numbers the forecast card prints (edges included).",
              "limits": ["The history holds the 00Z run of every third day; 12Z runs are not in it.",

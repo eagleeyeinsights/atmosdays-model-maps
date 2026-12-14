@@ -123,6 +123,31 @@ def test_gates_pass_honest_ranges_and_fail_narrow_ones():
     assert rep["recent"]["days"] == 90 and abs(rep["recent"]["covers"] - 0.8) < 0.02 and rep["recent"]["runs"] > 100
 
 
+def test_new_places_on_3b_rows_are_held_against_todays_ranges_on_the_same_rows():
+    rep = cf.score_ranges(*_held_back())
+    names = list(rep["newPlaces"]["byLead"])
+    rep["newPlaces"]["byLead"] = dict.fromkeys(names, 0.79) | {names[-1]: 0.763}
+    assert not cf.gates(rep)["newPlaces"]                                               # outside 77-83% and nothing to hold it against
+    assert cf.gates(rep, dict.fromkeys(names, 0.80) | {names[-1]: 0.764})["newPlaces"]      # today's ranges are as far off on those rows
+    assert not cf.gates(rep, dict.fromkeys(names, 0.80) | {names[-1]: 0.770})["newPlaces"]  # today's are clearly closer: fails
+    assert not cf.gates(rep, dict.fromkeys(names, 0.80) | {names[-1]: None})["newPlaces"]   # too few rows to compare: fails
+    rep["newPlaces"]["byLead"][names[-1]] = 0.845                                       # too wide counts the same as too narrow
+    assert not cf.gates(rep, dict.fromkeys(names, 0.80) | {names[-1]: 0.83})["newPlaces"]
+
+
+def test_same_rows_today_reads_only_the_rows_the_3b_check_reads():
+    n = 4 * cf.MIN_ROWS
+    lead = np.full(n, 6, dtype=np.int16)
+    T = {"r": np.zeros((n, 1), dtype=np.float32), "lead": lead, "far": np.ones(n, dtype=np.int8),
+         "place": np.repeat(np.array([0, 5, 1, 0], dtype=np.int16), cf.MIN_ROWS), "run": np.repeat(np.array([0, 0, 0, 1]), cf.MIN_ROWS)}
+    fold = np.repeat(np.array([0, 0, 0, 1]), cf.MIN_ROWS)                 # run 0 is block set 0, run 1 is block set 1
+    o = {"lo": np.full(n, -1, dtype=np.float32), "hi": np.full(n, 1, dtype=np.float32)}
+    o["lo"][cf.MIN_ROWS:] = 5                                             # only the first quarter (place 0, run 0) holds
+    E = {"place": np.array([0, 0], dtype=np.int16), "run": np.array([0, 1])}
+    got = cf.same_rows_today(T, o, 0, fold, E, np.array([0, 1]))
+    assert got["day 1"] == 1.0 and got["days 6-7"] is None                # place 5, place 1 and block set 1 are left out
+
+
 def test_recent_runs_are_judged_on_their_own():
     lo, hi, r, lead, valid, fold, newp, far = _held_back()
     late = (valid - lead) >= (valid - lead).max() - 90 * 24
