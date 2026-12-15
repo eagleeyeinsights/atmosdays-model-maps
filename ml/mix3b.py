@@ -742,12 +742,17 @@ def train(data, local_native, stations, out_path, log=print, keep=None, rounds=R
     del honest
     log(f"3B: {len(T.X):,} rows x {len(T.names)} inputs; a record for {T.rec_present:.1%} of rows")
     ft = forward_test(T, log, rounds)
-    report = score(T, ft)
+    # Validate the trees independently before any operational fallback. Retain
+    # their original residuals for the 3B-specific confidence calibration.
+    unguarded = score(T, ft)
     build_id = uuid.uuid4().hex
     if keep:
         os.makedirs(keep, exist_ok=True)
         np.savez_compressed(os.path.join(keep, "mix3b-held.npz"), init=init, obs=H["obs"], new_every=NEW_EVERY, build_id=build_id, version=VERSION,
                             stage1=_fix(ft["pred"]["stage1"]).reshape(T.R, NL, T.P, 3), b3=_fix(ft["pred"]["b3"]).reshape(T.R, NL, T.P, 3))
+    from ml import mix3b_policy
+    mix3b_policy.select_test(ft, T.P, np.arange(T.P) % NEW_EVERY != 0)
+    report = score(T, ft)
     windows, newest = ft["windows"], ft["newest"]["window"]
     del ft, T
     # The trees that ship: every airport and every stage 1 mix day, with the corrected GFS the map uses.
@@ -760,7 +765,8 @@ def train(data, local_native, stations, out_path, log=print, keep=None, rounds=R
     del T
     raw = Tables(H, None, lats, lons)
     second = fit(raw, "raw", runs, np.ones(raw.P, dtype=bool), copy_runs(raw.R, seed=11), log, rounds)
-    ok = passes(report)
+    raw_ok = passes(unguarded)
+    ok = {name: raw_ok[name] and passed for name, passed in passes(report).items()}
     through = _date(init[runs[-1]]).isoformat()
     made = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     rep = {"version": VERSION, "buildId": build_id, "weights": WEIGHTS, "trained": made, "trainedThrough": through,
@@ -771,10 +777,12 @@ def train(data, local_native, stations, out_path, log=print, keep=None, rounds=R
                             "Gains are % less average miss than the stage 1 recipe refitted the same way on the same rows, "
                             "with the 90% range from resampling runs.",
                     "windows": windows, "newest": newest, "minGain": MIN_GAIN},
-           "report": report, "passes": ok, "rawInputs": len(RAW_FEATURES),
+           "report": report, "beforeSelection": unguarded, "selectionVersion": mix3b_policy.VERSION,
+           "passes": ok, "rawInputs": len(RAW_FEATURES),
            "rows": final["rows"], "runs": int(len(runs)), "inputs": len(FEATURES), "credit": ECMWF_CREDIT}
     with open(out_path, "w") as f:
         json.dump({"version": VERSION, "buildId": build_id, "weights": WEIGHTS, "rawFeatures": RAW_FEATURES,
+                   "selectionVersion": mix3b_policy.VERSION,
                    "rawTargets": {TARGETS[v]: second[v].model_to_string() for v in VARS},
                    "features": FEATURES, "voices": VOICES, "targets": {TARGETS[v]: final[v].model_to_string() for v in VARS},
                    "passes": ok, "siteTuning": bool(report[TARGETS["t"]]["gates"].get("siteTuning", True)),

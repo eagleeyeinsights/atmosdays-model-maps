@@ -73,6 +73,7 @@ def test_release_requires_the_same_build_both_gates_and_complete_offsets(monkeyp
 
 
 def test_two_bases_clip_before_blending_and_require_a_local_record(monkeypatch):
+    monkeypatch.setattr(grid, "training_cells", lambda pa: np.zeros((1, 2), dtype=bool))
     H, _, _, _ = history(R=1, P=2)
     H["A"].fill(10)
     day = dt.date(2026, 12, 1)
@@ -100,6 +101,7 @@ def test_two_bases_clip_before_blending_and_require_a_local_record(monkeypatch):
 def test_fallback_shadow_and_spot_provenance(monkeypatch):
     g = {v: np.full((1, 2), x) for v, x in zip(confidence.FIELDS, (70., 60., 5., 9.))}
     candidate = {v: np.full((1, 2), x) for v, x in zip(M.VARS, (68., 69., 12.))}
+    candidate["_familiar"] = np.zeros((1, 2), dtype=bool)
     monkeypatch.setattr(grid, "hour", lambda *args: candidate)
     monkeypatch.setattr(grid, "MODE", "on")
     monkeypatch.setattr(conf_grid, "ranges", lambda *args: {})

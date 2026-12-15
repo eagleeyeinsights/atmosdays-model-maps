@@ -70,6 +70,8 @@ jobs:
           mkdir -p ml-models
           [ -n "$MODELS_UPLOAD_KEY" ] || exit 0
           gh release download ml-data -R "$GITHUB_REPOSITORY" -D ml-models --clobber -p 'local-v1.native.json.enc' -p 'mix-v1.native.json.enc' -p 'rain-v1.native.json.enc' -p 'gustcloud-v1.native.json.enc' -p 'pressure-v1.native.json.enc' -p 'confidence-v1.native.json.enc' -p 'mix3b-v1.native.json.enc' || true
+          # The local baseline is retained in training cells. No station list means no 3B.
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D ml-models --clobber -p 'stations.json' || true
           for f in ml-models/*.enc; do
             [ -f "$f" ] || continue
             openssl enc -d -aes-256-cbc -pbkdf2 -pass env:MODELS_UPLOAD_KEY -in "$f" -out "${f%.enc}" || rm -f "${f%.enc}"
@@ -91,9 +93,15 @@ jobs:
         if: ${{ inputs.test_only }}
         env:
           MODELS: ${{ matrix.models }}
-        run: python render_models.py --out out --models "$MODELS" --hours 1,12,24,48
+          # Exercise the actual replacement path without an upload key.
+          AI_3B: ${{ matrix.models == 'atmosai' && 'on' || 'shadow' }}
+        run: |
+          python render_models.py --out out --models "$MODELS" --hours 1,12,24,48
+          if [ "$MODELS" = atmosai ]; then
+            python -m ml.check_mix3b out
+          fi
       - uses: actions/upload-artifact@v5
-        if: ${{ inputs.test_only }}
+        if: ${{ inputs.test_only && !contains(matrix.models, 'atmosai') }}
         with:
           name: model-test-${{ strategy.job-index }}
           path: out

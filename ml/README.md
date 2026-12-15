@@ -150,3 +150,27 @@ marks each field that actually changed (1 for temperature, 2 for dew point, 4 fo
 `AI_3B=shadow` (default) on the map job works 3B out and logs how far it is from stage 1 without putting it on
 the maps. `AI_3B=on` publishes eligible fields and `AI_3B=off` skips it. The map workflow reads it from the repository variable `AI_3B`
 (Settings, Variables), so 3B can be switched back to stage 1 without a code change.
+
+### Field selection on the map
+
+The two 3B treesets still blend 60/40. After that step, `ml/mix3b_policy.py`
+selects a number for each field, cell and hour. Stage 1 remains in the grid
+cells containing its training airports. A missing station list leaves the map
+on stage 1. Elsewhere, a stage 1 wind of 12 mph or more cannot be reduced.
+For dew point, keep the moister of the two forecasts during the first day,
+when history is incomplete, or when the candidate rises at least 5 degrees F
+above the lowest candidate in the preceding 24 hours of this same run.
+The final dew point stays at or below temperature. No verifying observations
+enter these decisions. Keeping more strong winds can also increase false alarms.
+
+Weekly checks still test the unmodified trees, then also test the selection.
+They evaluate the ranges on the selected forecasts with the original calibration
+where a field fell back. The spot flags identify only actual 3B values. Models
+trained before this selection step omit the old gain claims from the card.
+
+For a private rehearsal, dispatch `model-maps.yml` with `models=atmosai` and
+`test_only=true`. This tests the on path and checks the staged spot bytes for
+hours 12, 24 and 48. No Weather+ files are published or attached to the run.
+After changing the switch, redraw only `atmosai` with `force=true` to replace
+the current run immediately. The same procedure with `AI_3B=shadow` restores
+stage 1 while retaining comparison logs.
