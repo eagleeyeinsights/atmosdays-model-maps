@@ -13,7 +13,7 @@ import threading
 
 import numpy as np
 
-from ml import mix3b
+from ml import mix3b, mix3b_policy
 from ml.data import LEADS
 
 MODEL_DIR = os.environ.get("AI_MIX_MODELS", "ml-models")
@@ -46,9 +46,14 @@ def load_model():
                         raise ValueError("3B tree input order differs from training")
                     return group
 
+                # A compatible pre-policy model can still forecast, but its old
+                # published percentages do not describe the guarded selection.
+                if m.get("selectionVersion") not in (None, mix3b_policy.VERSION):
+                    return None
+                test = m.get("test") if m.get("selectionVersion") else None
                 _model["m"] = {"buildId": m["buildId"], "trainedThrough": m.get("trainedThrough"),
                                "passes": {v: m["passes"].get(k) is True for v, k in mix3b.TARGETS.items()},
-                               "test": m.get("test") or {}, "siteTuning": m.get("siteTuning", True),
+                               "test": test or {}, "siteTuning": m.get("siteTuning", True),
                                "trees": trees("targets", mix3b.FEATURES), "raw": trees("rawTargets", mix3b.RAW_FEATURES)}
             except FileNotFoundError:
                 pass
@@ -139,6 +144,22 @@ def _init(run):
     return int(dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc).timestamp() // 3600)
 
 
+def training_cells(pa):
+    """Mark precisely the same cells used to pool the station record."""
+    from ml import mix_grid, record
+    with open(os.path.join(MODEL_DIR, "stations.json")) as f:
+        stations = json.load(f)
+    grid = mix_grid.GRID
+    if len(stations) < 100 or (len(pa.lats), len(pa.lons)) != (grid["ny"], grid["nx"]):
+        raise ValueError("incomplete station list or unexpected 3B grid")
+    cells = record.airport_cells(stations, grid)
+    if np.any(cells < 0):
+        raise ValueError("training station outside 3B grid")
+    mask = np.zeros((grid["ny"], grid["nx"]), dtype=bool)
+    mask.flat[cells] = True
+    return mask
+
+
 def from_inputs(run, A, pa, log=print, rec="fetch"):
     """Work 3B out for a run from the whole-grid read A[1, lead, cell, COLS]; kept for `hour`.
     Called by ml/gc_grid.py while it holds A, so the five models are read once for everything."""
@@ -158,6 +179,11 @@ def from_inputs(run, A, pa, log=print, rec="fetch"):
         log(f"  atmosai {run}: no usable 3B record, keeping stage 1")
         return None
 
+    try:
+        familiar = training_cells(pa)
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        log(f"  atmosai {run}: no usable 3B training locations ({e!r}), keeping stage 1")
+        return None
     lon = np.tile(pa.lons, ny)
     ai = corrected(run, A, pa, log)
     # A record for a different field or a neighbouring cell cannot qualify this prediction.
@@ -185,6 +211,14 @@ def from_inputs(run, A, pa, log=print, rec="fetch"):
                     blended = mix3b.combine(first, got[v].astype(np.float32))
                     out[h][v] = np.where(eligible[v], blended, np.nan).reshape(ny, nx)
         del f
+    # Determine the moisture signal before selecting any cells or hours.
+    # Map tasks can request hours concurrently and in arbitrary order.
+    if on["td"]:
+        dew = {h: out[h]["td"] for h in LEADS}
+        for h in LEADS:
+            out[h]["_moist"] = mix3b_policy.moisture_window(h, dew)
+    for h in LEADS:
+        out[h]["_familiar"] = familiar
     _runs[run] = {"hours": out, "record": record_summary(rec)}
     log(f"  atmosai {run}: 3B for {', '.join(v for v in on if on[v])}; record " + (f"of {rec['day']} ({len(rec['runs'])} runs)" if rec else "missing"))
     return _runs[run]
@@ -215,14 +249,13 @@ def replace(g, b3, log=None):
     for i, v in enumerate(mix3b.VARS):
         if b3.get(v) is None or g.get(v) is None:
             continue
-        use = np.isfinite(b3[v]) & np.isfinite(g[v])
+        use = mix3b_policy.use_field(v, g[v], b3[v], b3["_familiar"], b3.get("_moist", True))
         if not use.any():
             continue
         was[v] = g[v]
         if log:
-            d = np.abs(b3[v] - g[v])
-            if np.isfinite(d).any():
-                log(f"3B {v}: {np.isfinite(b3[v]).mean():.0%} of cells, differs from stage 1 by {np.nanmean(d):.2f} on average, {np.nanmax(d):.1f} at most")
+            d = np.abs(b3[v][use] - g[v][use])
+            log(f"3B {v}: {use.mean():.0%} of cells, differs from stage 1 by {d.mean():.2f} on average, {d.max():.1f} at most")
         if MODE == "on":
             g[v] = np.where(use, b3[v], g[v])
             g["mix3b"] = g.get("mix3b", 0) | (use.astype(np.uint8) << i)

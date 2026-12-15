@@ -500,7 +500,7 @@ def load_delivered(data, init, n_air):
     return D
 
 
-def load_b3(path, init, n_air):
+def load_b3(path, init, n_air, *, with_stage1=False):
     """Align the three held-out 60/40 predictions and retain the model build they validate."""
     from ml.mix3b import VERSION, NEW_EVERY
     with np.load(path) as z:
@@ -511,10 +511,18 @@ def load_b3(path, init, n_air):
         if forecasts.shape != (len(at), NL, n_air, 3):
             raise ValueError("3B history has different runs, stations or leads")
         D = np.full((len(init), NL, n_air, 3), np.nan, dtype=np.float32)
+        if with_stage1:
+            reference = z["stage1"]
+            if reference.shape != forecasts.shape:
+                raise ValueError("incompatible 3B reference")
+            baseline = np.full_like(D, np.nan)
         for i, h in enumerate(init):
             if int(h) in at:
                 D[i] = forecasts[at[int(h)]]
-        return D, np.arange(n_air) % NEW_EVERY == 0, str(z["build_id"])
+                if with_stage1:
+                    baseline[i] = reference[at[int(h)]]
+        result = D, np.arange(n_air) % NEW_EVERY == 0, str(z["build_id"])
+        return (*result, baseline) if with_stage1 else result
 
 
 def b3_table(H, D, new, gust, lons, n_air, mode):
@@ -536,6 +544,34 @@ def b3_table(H, D, new, gust, lons, n_air, mode):
         fc, r = f[:, 3:4], (H["Yg"][:, :, :n_air].reshape(-1)[keep] - f[:, 3])[:, None]
     return {"X": X, "f": fc, "r": r, "run": run_id[keep], "lead": lead[keep], "place": place[keep], "valid": (init + lead)[keep],
             "far": np.ones(int(keep.sum()), dtype=np.int8)}
+
+
+def selected_table(H, bundle, E, gust, lons, n_air, mode):
+    """Same held-out cases with the map's selected values and range sources."""
+    from ml.mix3b_policy import replay
+    forecast, new, _, baseline = bundle
+    selected, used = replay(baseline, forecast, ~new)
+    table = b3_table(H, selected, new, gust, lons, n_air, mode)
+    if table is None or any(not np.array_equal(E[k], table[k]) for k in ("run", "place", "lead")):
+        raise ValueError("3B selection changed the range comparison rows")
+    at = H["era"][table["run"]], np.searchsorted(LEADV, table["lead"]), table["place"]
+    table["use"] = used[at] if mode == "air" else np.zeros_like(table["f"], dtype=bool)
+    return table
+
+
+def selected_edges(table, tx, vi, lo_b, hi_b, standard, own, v, out):
+    """Keep both calibrations frozen. Only the test inputs and choice of offsets change."""
+    x = table["X"][tx]
+    f = table["f"][tx, vi]
+    use = table["use"][tx, vi]
+    li = np.searchsorted(LEADV, table["lead"][tx])
+    lo, hi = lo_b.predict(x), hi_b.predict(x)
+    out["rawlo"][tx] = lo
+    lo = lo + np.where(use, own[0][li], standard[0][li])
+    hi = hi + np.where(use, own[1][li], standard[1][li])
+    below, above = reaches(np.minimum(lo, hi), np.maximum(lo, hi), f, v)
+    out["below"][tx], out["above"][tx] = below, above
+    out["lo"][tx], out["hi"][tx] = shown(below, above, f, v)
 
 
 def paired_coverage(T, o, vi, fold, E, ox, fold_x):
@@ -791,7 +827,7 @@ def _fit_edges(X, r, rows, mode):
     return [lgb.train(dict(p, alpha=q), lgb.Dataset(X[rows], r[rows], feature_name=FEATURES), ROUNDS) for q in (0.1, 0.9)]
 
 
-def cross_validate(T, fields, mode, init_era, log=print, share=1.0, emos=True, extra=None):
+def cross_validate(T, fields, mode, init_era, log=print, share=1.0, emos=True, extra=None, selected=None):
     """Held-back ranges for every row of T, five times: trees fitted on three sets of two-week blocks (an 8-day
     gap around the others, and one place in five never shown), straightened on the fourth, scored on the fifth.
     Returns {field: {method: {"lo", "hi" (as a customer reads them, relative to the forecast), "below", "above" (the stored
@@ -846,7 +882,12 @@ def cross_validate(T, fields, mode, init_era, log=print, share=1.0, emos=True, e
                     ox = out_x[v]
                     ox["rawlo"][tx], ox["rawhi"][tx] = ax[tx], bx[tx]
                     lix = np.searchsorted(LEADV, lx[tx])
-                    for kind, (d0, d1) in (("own", offsets(ax[cx], bx[cx], rx[cx], lx[cx], fx[cx], v)), ("std", (dlo, dhi))):
+                    own = offsets(ax[cx], bx[cx], rx[cx], lx[cx], fx[cx], v)
+                    if selected is not None:
+                        if "selected" not in ox:
+                            ox["selected"] = {key: blank() for key in ("lo", "hi", "below", "above", "rawlo")}
+                        selected_edges(selected, tx, vi, lo_b, hi_b, (dlo, dhi), own, v, ox["selected"])
+                    for kind, (d0, d1) in (("own", own), ("std", (dlo, dhi))):
                         lo, hi = ax[tx] + d0[lix], bx[tx] + d1[lix]
                         below, above = reaches(np.minimum(lo, hi), np.maximum(lo, hi), fx[tx], v)
                         ox[kind]["lo"][tx], ox[kind]["hi"][tx] = shown(below, above, fx[tx], v)
@@ -898,19 +939,28 @@ def train(data, ens, stations, out_path, log=print, keep=None, b3=None):
         log(f"stand-in {v}: " + "; ".join(f"{n} {'/'.join(str(x) for k, x in r.items() if k != 'rows')}" for n, r in d.items()))
     report, native = {}, {"features": FEATURES, "fields": {}, "passes": {}, "cuts": {}, "dayCuts": {}, "trainedThrough": last.isoformat()}
     spot = None
-    D3 = load_b3(b3, init, n_air) if b3 and os.path.exists(b3) else None
+    D3 = load_b3(b3, init, n_air, with_stage1=True) if b3 and os.path.exists(b3) else None
     b3_rep, b3_fields = {}, {}
     for mode, fields in (("air", AIR_FIELDS), ("all", ["gust"])):
         T = air_table(H, seen, unseen, gust, lons, n_air) if mode == "air" else all_table(H, seen, other, gust, lons, n_air)
         log(f"{mode}: {len(T['lead']):,} rows")
         E = b3_table(H, D3[0], D3[1], gust, lons, n_air, mode) if D3 else None
-        got = cross_validate(T, fields, mode, init_era, log, share=1.0 if mode == "air" else GUST_SHARE, extra=E)
+        selected = selected_table(H, D3, E, gust, lons, n_air, mode) if E is not None else None
+        got = cross_validate(T, fields, mode, init_era, log, share=1.0 if mode == "air" else GUST_SHARE, extra=E, selected=selected)
         cv, fold = got[:2]
         if E is not None:
             for vi, v in enumerate(fields):
                 own = v in B3_OWN
                 paired = paired_coverage(T, cv[v]["lgbm"], vi, fold, E, got[2][v]["own" if own else "std"], got[3])
                 b3_rep[v], keepers = b3_report(v, vi, E, got[2][v], got[3], own, paired)
+                edges = got[2][v]["selected"]
+                matched = paired_coverage(T, cv[v]["lgbm"], vi, fold, selected, edges, got[3])
+                # Score without fitting new offsets on the mixed population.
+                actual, _ = b3_report(v, vi, selected, {"std": edges, "rawlo": edges["rawlo"]}, got[3], False, matched)
+                actual["straightenedOn"] = "per cell using the selected forecast's calibration"
+                b3_rep[v]["selected"] = actual
+                b3_rep[v]["passes"] = b3_rep[v]["passes"] and actual["passes"]
+                log(f"3B selected {v}: coverage {actual['ranges']['covers']}, checks {actual['checks']}")
                 if keepers:
                     b3_fields[v] = keepers
                 rr = b3_rep[v]["ranges"]
