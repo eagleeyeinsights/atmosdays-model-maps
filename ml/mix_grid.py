@@ -52,13 +52,16 @@ NOTE = ("AtmosDays AI combines forecasts from NOAA and ECMWF with trees trained 
         "Gusts and cloud cover are NOAA's blend corrected by trees that also read the GFS, ECMWF and HRRR. Rain amounts are liquid equivalent (rain plus melted snow and ice). Snowfall is NOAA's blended snowfall, as NOAA gives it (ours needs a winter of measured snow to learn from). Sea-level pressure is the GFS, ECMWF and HRRR average corrected by trees that learned from airport barometers. Rain chance and amount come from another set of trees that also read ECMWF's main model and "
         "NOAA's HRRR, tested against NOAA's blend at 1,900 places. Hours 1 to 48: the hourly maps take each "
         "storm's shape, the rain, snow or ice type and the lightning (black outline) from the HRRR and the amounts from "
-        "our trees. Thin green stripes: a shower is possible there, but the HRRR places none. The storm-nearby chance map reads the last four HRRR runs together, because one run's single storms are rarely in the right spot. Past 48 hours the rain maps "
+        "our trees. Computer radar shows HRRR simulated composite reflectivity each hour through hour 48, "
+        "with rain echoes adjusted toward our forecast where possible. Individual storms can shift in time and place. "
+        "Thin green stripes: a shower is possible there, but the HRRR places none. The storm-nearby chance map reads the last four HRRR runs together, because one run's single storms are rarely in the right spot. Past 48 hours the rain maps "
         "are a broad outlook: no model can place single storms that far ahead, so none are drawn, and the type comes from NOAA's blend. For the upper air pick another model.")
 # (The ECMWF credit goes with the model's "credit"; the website and app show it under the maps.)
-MAPS = ["ptype", "rain1", "stormnear", "temp", "feels", "dew", "wind", "gust", "sky", "mslp", "pop6", "rain6", "qpf", "snow6", "snow"]
+MAPS = ["ptype", "radar", "rain1", "stormnear", "temp", "feels", "dew", "wind", "gust", "sky", "mslp", "pop6", "rain6", "qpf", "snow6", "snow"]
 GC_MAPS = {"gust": "gust", "sky": "tcc", "mslp": "mslp"}  # map -> which gust/cloud test it needs (ml/gustcloud.py)
 NEEDS = {"temp": ["t_f"], "dew": ["td_f"], "wind": ["ws_mph"], "feels": ["t_f", "td_f", "ws_mph"]}
-RAIN_MAPS = {"pop6": "chance", "rain6": "amount", "qpf": "amount", "ptype": "amount", "rain1": "amount", "stormnear": "amount", "snow6": "amount", "snow": "amount"}  # map -> which rain test it needs
+RAIN_MAPS = {"pop6": "chance", "rain6": "amount", "qpf": "amount", "ptype": "amount", "radar": "amount",
+             "rain1": "amount", "stormnear": "amount", "snow6": "amount", "snow": "amount"}  # map -> which rain test it needs
 
 _models = {}
 _models_lock = threading.Lock()
@@ -383,7 +386,10 @@ def fields(run, h):
             if h in storm_grid.HOURLY:
                 out["storm"] = storm_grid.hour(run, h, rain, ar, to_pixels)
                 out["maybe_px"] = storm_grid.possible(run, storm_grid.block(h), rain, ar, to_pixels)
-            if h in storm_grid.HOURLY:
+                try:
+                    out["refc"] = storm_grid.radar(out["storm"], h, rain, ar, to_pixels)
+                except Exception as e:  # noqa: BLE001  missing radar must not cost the other storm maps
+                    print(f"  atmosai {run} +{h}h: no computer radar ({e!r})", flush=True)
                 try:
                     out["near_px"] = storm_grid.nearby(run, h, rain, ar, to_pixels)
                 except Exception as e:  # noqa: BLE001  the other storm maps still go up
@@ -443,7 +449,7 @@ def type_pic(ar, storm):
 
 
 def draw(f, h):
-    from render_models import area, colorize, fill, picture, temp_pic
+    from render_models import area, colorize, fill, picture, radar_pic, temp_pic
     ar = area("conus")
     out = {}
     if f.get("t") is not None:
@@ -470,6 +476,8 @@ def draw(f, h):
         out["snow6"] = picture(ar, fill(to_pixels(f["snow"], ar), "snow6"))
         out["snow"] = picture(ar, fill(to_pixels(f["snow_total"], ar), "snow"))
     if f.get("storm"):
+        if f.get("refc") is not None:
+            out["radar"] = radar_pic(ar, f["refc"], f["storm"].get("ptype"))
         rgba = fill(f["storm"]["rate"], "rain1")
         if f.get("maybe_px") is not None:
             rgba = striped(rgba, f["maybe_px"] & (np.nan_to_num(f["storm"]["rate"]) < 0.01))

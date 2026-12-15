@@ -72,6 +72,22 @@ train or write these forecasts or models.
 It doesn't predict tornadoes, hail or hurricanes. It corrects temperature, dew
 point and wind at a place; on stormy days the official warnings come first.
 
+## AtmosDays AI computer radar
+
+The `radar` layer shows hourly simulated composite reflectivity in dBZ for
+forecast hours 1–48. It uses the same Weather+ access and rain-amount test as
+`rain1`. Each snapshot comes from the instantaneous REFC field in the HRRR
+file used for that hour's precipitation type. A missing field leaves that
+frame out of the manifest. The six-hour outlook never supplies radar frames.
+
+Where HRRR indicates liquid rain, we use the existing neighborhood rain
+multiplier as a small intensity correction. The [NWS rain relationship](https://www.weather.gov/tae/research-zrpaper)
+Z = 300 R^1.4 gives a relative change of 14 log10(multiplier) dBZ. This is a
+heuristic for a column maximum. We taper the change between 40 and 50 dBZ,
+preserve strong cores, and leave snow, ice and unclassified echoes alone.
+Without an AI multiplier we show the original HRRR composite. This layer
+has no independent reflectivity skill score.
+
 ## Stage 3 ensemble archive
 
 `ml/ensarchive.py`, run by `.github/workflows/ai-ens-archive.yml` four times a day.

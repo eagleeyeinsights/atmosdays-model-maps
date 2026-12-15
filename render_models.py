@@ -103,7 +103,7 @@ LEGENDS = {
     "radar": {"label": "Computer radar (what the model expects radar to show)", "unit": "dBZ", "steps": True, "stops": [
         [5, "#9be7f5"], [10, "#3fb7ee"], [15, "#2b6fe0"], [20, "#36d33a"], [25, "#20a72b"], [30, "#147a1d"],
         [35, "#f5ea2c"], [40, "#e7b81b"], [45, "#f58a12"], [50, "#e8221b"], [55, "#c01414"], [60, "#9b0c0c"],
-        [65, "#f02df0"], [70, "#9a4fd0"]], "note": "HRRR and RRFS: green to red is rain, blues are snow, pinks are sleet or freezing rain"},
+        [65, "#f02df0"], [70, "#9a4fd0"]], "note": "AtmosDays AI, HRRR and RRFS: green to red is rain, blues are snow, pinks are sleet or freezing rain"},
     "rain1": {"label": "Rain and melted snow, 1 hour", "unit": "in", "stops": [
         [0.01, "#bdf0b5"], [0.05, "#4cc94c"], [0.1, "#1e9e2a"], [0.25, "#f2e33b"], [0.5, "#f39c1f"],
         [0.75, "#e2321e"], [1.0, "#b0157f"], [2.0, "#7a2fbf"]], "note": "Lines: sea-level pressure, mb"},
