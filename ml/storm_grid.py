@@ -1,4 +1,4 @@
-"""AtmosDays AI storm detail: hour-by-hour rain, snow, ice and lightning for the first 48 hours.
+"""AtmosDays AI storm detail: hourly radar, rain, snow, ice and lightning for the first 48 hours.
 
 The rain trees (ml/rain.py) are tested on how close they come on average, and a forecast that
 wins that way is smooth: light rain spread wide, heavy cores flattened, no lines or cells. So
@@ -72,14 +72,21 @@ def _hrrr_hour(run, h, ar, rain_only=False):
     acc = f"{h - 1}-{h} hour acc fcst"
     want = {"tp1": lambda v, l, f, r: v == "APCP" and f == acc}
     if not rain_only:
-        want.update({"ltng": lambda v, l, f, r: v == "LTNG", **PTYPE_WANT})
+        want.update({"ltng": lambda v, l, f, r: v == "LTNG",
+                     "refc": lambda v, l, f, r: v == "REFC" and l == "entire atmosphere" and f == f"{h} hour fcst",
+                     **PTYPE_WANT})
     url = hrrr_url(run, h)
-    raw = ranges_get(url, dict(idx_spans(get(url + ".idx").decode(), want)))
+    spans = dict(idx_spans(get(url + ".idx").decode(), want))
+    radar = spans.pop("refc", None)
+    raw = ranges_get(url, spans)
     g = {k: decode(v).sample(ar) for k, v in raw.items()}
     f32 = lambda v: None if v is None else v.astype(np.float32)  # noqa: E731  48 hours are kept: stay small
     if rain_only:
         return {"rate": f32(g["tp1"] / 25.4)}
-    return {"rate": f32(g["tp1"] / 25.4), "ptype": f32(ptype_from(g)), "ltng": f32(g.get("ltng"))}
+    # Keep only the location. Totals, spot forecasts and scoring never need to
+    # download REFC, and the hourly cache needn't hold 48 extra full-size grids.
+    return {"rate": f32(g["tp1"] / 25.4), "ptype": f32(ptype_from(g)), "ltng": f32(g.get("ltng")),
+            "radar_source": (url, radar) if radar is not None else None}
 
 
 def scaled(rate, scale):
@@ -95,8 +102,35 @@ def with_our_amounts(rate, rain, h, ar, to_pixels):
     return scaled(rate, to_pixels(r["scale"], ar)).astype(np.float32)
 
 
+def reflectivity(refc, ptype, scale):
+    """Adjust only liquid rain echoes, preserving the instantaneous HRRR composite.
+
+    Z proportional to R**1.4 gives a change of 14 log10(scale) dBZ. The same
+    neighborhood scale as rain1 (0.55 to 2) limits the change to about 4 dBZ.
+    Taper to zero at 50 dBZ where ice aloft can dominate the composite.
+    """
+    if refc is None or ptype is None or scale is None:
+        return refc
+    wet = (ptype == WX["rain"]) & (refc > 0) & (refc < 50) & np.isfinite(scale) & (scale > 0)
+    out = refc.copy()
+    weight = np.minimum(1, (50 - refc[wet]) / 10)
+    out[wet] += 14 * np.log10(scale[wet]) * weight
+    return out
+
+
+def radar(storm, h, rain, ar, to_pixels):
+    """Read the snapshot from the same HRRR file as the hour's precipitation type, including stand-ins."""
+    from render_models import decode, ranges_get
+    if not storm.get("radar_source"):
+        return None
+    url, span = storm["radar_source"]
+    refc = decode(ranges_get(url, {"refc": span})["refc"]).sample(ar).astype(np.float32)
+    scale = (rain.get(block(h)) or {}).get("scale")
+    return reflectivity(refc, storm["ptype"], to_pixels(scale, ar) if scale is not None else None)
+
+
 def hour(run, h, rain, ar, to_pixels):
-    """One hour's {"rate", "ptype", "ltng", "from"} on the pixels; rain = ml.rain_grid.whole_run(run)."""
+    """One hour's rate, ptype, ltng, radar source and run; rain = ml.rain_grid.whole_run(run)."""
     def make():
         g = hrrr_hour(run, h, ar)
         g["rate"] = with_our_amounts(g["rate"], rain, h, ar, to_pixels)

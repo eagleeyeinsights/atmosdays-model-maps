@@ -103,7 +103,7 @@ LEGENDS = {
     "radar": {"label": "Computer radar (what the model expects radar to show)", "unit": "dBZ", "steps": True, "stops": [
         [5, "#9be7f5"], [10, "#3fb7ee"], [15, "#2b6fe0"], [20, "#36d33a"], [25, "#20a72b"], [30, "#147a1d"],
         [35, "#f5ea2c"], [40, "#e7b81b"], [45, "#f58a12"], [50, "#e8221b"], [55, "#c01414"], [60, "#9b0c0c"],
-        [65, "#f02df0"], [70, "#9a4fd0"]], "note": "HRRR and RRFS: green to red is rain, blues are snow, pinks are sleet or freezing rain"},
+        [65, "#f02df0"], [70, "#9a4fd0"]], "note": "AtmosDays AI uses green through red for rain, blue for snow, purple for sleet, pink for freezing rain and gray for unknown type. HRRR and RRFS combine sleet and freezing rain in pink."},
     "rain1": {"label": "Rain and melted snow, 1 hour", "unit": "in", "stops": [
         [0.01, "#bdf0b5"], [0.05, "#4cc94c"], [0.1, "#1e9e2a"], [0.25, "#f2e33b"], [0.5, "#f39c1f"],
         [0.75, "#e2321e"], [1.0, "#b0157f"], [2.0, "#7a2fbf"]], "note": "Lines: sea-level pressure, mb"},
@@ -1392,6 +1392,45 @@ RADAR_RAIN = [(5, "#b9efb2"), (10, "#7fdc78"), (15, "#3fbf4a"), (20, "#36d33a"),
               (35, "#f5ea2c"), (40, "#e7b81b"), (45, "#f58a12"), (50, "#e8221b"), (55, "#c01414"), (60, "#9b0c0c"),
               (65, "#f02df0"), (70, "#9a4fd0")]
 RADAR_MIX = [(5, "#fbcfe8"), (15, "#f9a8d4"), (25, "#f472b6"), (30, "#ec4899"), (35, "#db2777"), (45, "#9d174d")]
+
+# AtmosDays AI uses disjoint color families. An elevated echo without a
+# surface type must never pick up the default radar's light blues.
+AI_RADAR = {
+    1: ("Rain", RADAR_RAIN[:-2] + [(65, "#810c0c"), (70, "#660808")]),
+    2: ("Snow", [(5, "#b4e8ff"), (15, "#75d2ff"), (20, "#35baff"), (25, "#1295fa"), (30, "#0871fa"), (35, "#1255dc"), (45, "#143fae")]),
+    3: ("Sleet", [(5, "#dec2ff"), (15, "#c599ff"), (20, "#b27aff"), (25, "#a455ff"), (30, "#912aff"), (35, "#7814db"), (45, "#600fac")]),
+    4: ("Freezing rain", [(5, "#ffb5d5"), (15, "#ff85bf"), (20, "#ff5cab"), (25, "#ff359b"), (30, "#fa0885"), (35, "#d60071"), (45, "#af005a")]),
+    0: ("Unknown type", [(5, "#818c98"), (15, "#97a2ad"), (25, "#b0bac4"), (35, "#c8d0d8"), (45, "#e0e6ec")]),
+}
+LEGENDS["atmosai_radar"] = {
+    "label": "Rain intensity", "unit": "dBZ", "steps": True, "stops": AI_RADAR[1][1],
+    "types": [{"label": name, "color": dict(ramp)[25]} for name, ramp in AI_RADAR.values()],
+}
+
+
+def ai_radar_rgba(refc, ptype):
+    """Discrete colors keep adjacent precipitation types distinct at storm edges."""
+    rgba = np.zeros(refc.shape + (4,), np.uint8)
+    visible = np.isfinite(refc) & (refc >= 5)
+    kinds = np.zeros(refc.shape, np.uint8)
+    if ptype is not None:
+        known = np.isin(ptype, (1, 2, 3, 4))
+        kinds[known] = ptype[known]
+    for code, (_, ramp) in AI_RADAR.items():
+        here = visible & (kinds == code)
+        if here.any():
+            levels, colors = zip(*ramp)
+            idx = np.searchsorted(levels, refc[here], side="right") - 1
+            rgba[here, :3] = np.array([hexc(c) for c in colors], np.uint8)[idx]
+    rgba[visible, 3] = SOLID
+    return rgba
+
+
+def ai_radar_pic(refc, ptype):
+    # Lossy WebP blends neighboring colors, especially on narrow bands of ice.
+    out = io.BytesIO()
+    Image.fromarray(ai_radar_rgba(refc, ptype)).save(out, format="WEBP", lossless=True, method=4)
+    return out.getvalue()
 
 
 def radar_pic(ar, refc, ptype=None):
