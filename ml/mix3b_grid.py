@@ -21,6 +21,7 @@ RECORD_DIR = os.environ.get("AI_RECORD_DIR", "ai-record")
 FILE = "mix3b-v1.native.json"
 # AI_3B=shadow: 3B is worked out and compared in the log, but the maps keep the stage 1 numbers. off: not worked out.
 MODE = os.environ.get("AI_3B", "shadow")
+DEWPOINT_ON = os.environ.get("AI_3B_DEWPOINT") == "on"
 
 _model, _runs = {}, {}
 _model_lock, _run_lock = threading.Lock(), threading.Lock()
@@ -75,6 +76,8 @@ def shown():
     if not conf.passes.get("gust") or "gust" not in conf.fields:
         return out
     for v in out:
+        if v == "td" and not DEWPOINT_ON:
+            continue
         offsets = conf.b3.get(v) or {}
         valid = all(np.shape(offsets.get(k)) == (len(LEADS),) and np.isfinite(offsets[k]).all() for k in ("dlo", "dhi"))
         out[v] = bool(valid and m["passes"].get(v) and conf.passes.get(v) and conf.b3_passes.get(v)
@@ -247,6 +250,8 @@ def replace(g, b3, log=None):
     if MODE not in ("on", "shadow"):
         return was
     for i, v in enumerate(mix3b.VARS):
+        if v == "td" and not DEWPOINT_ON:
+            continue
         if b3.get(v) is None or g.get(v) is None:
             continue
         use = mix3b_policy.use_field(v, g[v], b3[v], b3["_familiar"], b3.get("_moist", True))

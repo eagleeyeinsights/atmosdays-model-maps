@@ -88,6 +88,7 @@ jobs:
           # Stage 3B (ml/mix3b_grid.py). The repository variable AI_3B switches it without a code change:
           # shadow (default) logs differences and keeps stage 1. Use on to publish eligible fields or off to skip.
           AI_3B: ${{ vars.AI_3B || 'shadow' }}
+          AI_3B_DEWPOINT: ${{ vars.AI_3B_DEWPOINT || 'off' }}
         run: python render_models.py --upload --models "$MODELS" $FORCE
       - name: Test drawing (nothing uploaded)
         if: ${{ inputs.test_only }}
@@ -95,6 +96,7 @@ jobs:
           MODELS: ${{ matrix.models }}
           # Exercise the actual replacement path without an upload key.
           AI_3B: ${{ matrix.models == 'atmosai' && 'on' || 'shadow' }}
+          AI_3B_DEWPOINT: ${{ vars.AI_3B_DEWPOINT || 'off' }}
         run: |
           python render_models.py --out out --models "$MODELS" --hours 1,12,24,48
           if [ "$MODELS" = atmosai ]; then

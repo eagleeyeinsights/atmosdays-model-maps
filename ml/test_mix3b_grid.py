@@ -58,6 +58,9 @@ def test_release_requires_the_same_build_both_gates_and_complete_offsets(monkeyp
     monkeypatch.setattr(conf_grid, "load_model", lambda: conf)
     assert not any(grid.shown().values())
     conf.b3_build = "new"
+    monkeypatch.setattr(grid, "DEWPOINT_ON", False)
+    assert grid.shown() == {"t": True, "td": False, "ws": True}
+    monkeypatch.setattr(grid, "DEWPOINT_ON", True)
     assert all(grid.shown().values())
     conf.passes["td"] = False
     conf.b3_passes["t"] = False
@@ -99,6 +102,7 @@ def test_two_bases_clip_before_blending_and_require_a_local_record(monkeypatch):
 
 
 def test_fallback_shadow_and_spot_provenance(monkeypatch):
+    monkeypatch.setattr(grid, "DEWPOINT_ON", True)
     g = {v: np.full((1, 2), x) for v, x in zip(confidence.FIELDS, (70., 60., 5., 9.))}
     candidate = {v: np.full((1, 2), x) for v, x in zip(M.VARS, (68., 69., 12.))}
     candidate["_familiar"] = np.zeros((1, 2), dtype=bool)
@@ -130,6 +134,13 @@ def test_fallback_shadow_and_spot_provenance(monkeypatch):
     for i, mask in enumerate((7, 0)):
         spot = mix_grid.read_point(data, info["south"], info["west"] + i * info["step"], [6])
         assert spot["mix3b"] == [mask] and spot["ws"] == [5 if i else 12]
+    monkeypatch.setattr(grid, "DEWPOINT_ON", False)
+    mixed = mix_grid.with_ranges(RUN, 6, dict(g), PA, quiet)
+    np.testing.assert_array_equal(mixed["td"], [[60, 60]])
+    np.testing.assert_array_equal(mixed["mix3b"], [[5, 0]])
+    assert "td" not in mixed["stage1"]
+    mix_grid.points_bytes({6: mixed}, [6])
+    assert info["b3"]["fields"] == ["t", "ws"]
     for mode in ("shadow", "off"):
         monkeypatch.setattr(grid, "MODE", mode)
         old = mix_grid.with_ranges(RUN, 6, dict(g), PA, quiet)
