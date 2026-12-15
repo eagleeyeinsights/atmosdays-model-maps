@@ -103,7 +103,11 @@ def _whole_run(run, pa, log):
     A = inputs(run, pa, log)
     init = int(dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc).timestamp() // 3600)
     X = features(A, [init], lat.ravel(), lon.ravel())
-    from ml import conf_grid
+    from ml import conf_grid, mix3b_grid
+    try:
+        mix3b_grid.from_inputs(run, A, pa, log)   # stage 3B reads the same five models: worked out here, kept there
+    except Exception as e:  # noqa: BLE001  the stage 1 numbers go out as they are
+        log(f"  atmosai {run}: no 3B ({e!r})")
     _side.clear()
     if conf_grid.load_model():
         from ml.confidence import side

@@ -123,6 +123,53 @@ def test_gates_pass_honest_ranges_and_fail_narrow_ones():
     assert rep["recent"]["days"] == 90 and abs(rep["recent"]["covers"] - 0.8) < 0.02 and rep["recent"]["runs"] > 100
 
 
+def test_new_places_on_3b_rows_are_held_against_todays_ranges_on_the_same_rows():
+    rep = cf.score_ranges(*_held_back())
+    names = list(rep["newPlaces"]["byLead"])
+    rep["newPlaces"]["byLead"] = dict.fromkeys(names, 0.79) | {names[-1]: 0.763}
+    assert not cf.gates(rep)["newPlaces"]                                               # outside 77-83% and nothing to hold it against
+    assert cf.gates(rep, dict.fromkeys(names, 0.80) | {names[-1]: 0.764})["newPlaces"]      # today's ranges are as far off on those rows
+    assert not cf.gates(rep, dict.fromkeys(names, 0.80) | {names[-1]: 0.770})["newPlaces"]  # today's are clearly closer: fails
+    assert not cf.gates(rep, dict.fromkeys(names, 0.80) | {names[-1]: None})["newPlaces"]   # too few rows to compare: fails
+    rep["newPlaces"]["byLead"][names[-1]] = 0.845                                       # too wide counts the same as too narrow
+    assert not cf.gates(rep, dict.fromkeys(names, 0.80) | {names[-1]: 0.83})["newPlaces"]
+
+
+def test_compare_only_matched_run_place_lead_with_finite_ranges_and_truth():
+    n = cf.MIN_ROWS + 6
+    T = {"r": np.zeros((n, 1)), "lead": np.full(n, 6), "far": np.ones(n),
+         "place": np.zeros(n, dtype=int), "run": np.arange(n)}
+    E = {k: a.copy() for k, a in T.items()}
+    E["lead"][0] = 12
+    E["run"][1] = n
+    E["place"][2] = 5
+    E["r"][3] = np.nan
+    E["far"][4] = 0
+    fold = np.zeros(n)
+    old = {"lo": np.full(n, -1.), "hi": np.ones(n)}
+    old["hi"][5] = np.nan
+    old["hi"][:5] = -0.5
+    new = {"lo": np.full(n, -1.), "hi": np.ones(n)}
+    new["hi"][-1] = -0.5
+    today, candidate, counts = cf.paired_coverage(T, old, 0, fold, E, new, fold)
+    assert counts["day 1"] == cf.MIN_ROWS and today["day 1"] == 1.0
+    assert candidate["day 1"] == (cf.MIN_ROWS - 1) / cf.MIN_ROWS
+    assert today["days 6-7"] is None and candidate["days 6-7"] is None
+    fold[-1] = 1
+    assert cf.paired_coverage(T, old, 0, fold, E, new, fold)[1]["day 1"] is None
+
+
+def test_missing_or_rounded_evidence_cannot_pass_the_range_checks():
+    rep = cf.score_ranges(*_held_back())
+    rep["recent"]["covers"] = None
+    assert not cf.gates(rep)["recent"]
+    rep["byLead"]["6"] = 0.76999
+    assert not cf.gates(rep)["everyLead"]
+    del rep["byLead"]["6"]
+    del rep["newPlaces"]["byLead"]["day 1"]
+    assert not cf.gates(rep)["everyLead"] and not cf.gates(rep)["newPlaces"]
+
+
 def test_recent_runs_are_judged_on_their_own():
     lo, hi, r, lead, valid, fold, newp, far = _held_back()
     late = (valid - lead) >= (valid - lead).max() - 90 * 24

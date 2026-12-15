@@ -94,3 +94,43 @@ as a small `missing` file so it isn't asked for again.
 Locally: `python -m ml.run ensarchive --data data --feeds gefs --runs 2026121000 --no-upload`.
 
 ECMWF data is CC BY 4.0: anything that shows numbers built from it shows the credit line.
+
+## Stage 3B: trust that follows each model's recent record
+
+`ml/mix3b.py` combines two independently trained forecasts for temperature, dew point and wind.
+The first contributes 60% and starts from corrected GFS, AIFS and NBM. The other contributes 40%
+and starts from raw GFS, AIFS and NBM. Each learns a correction to its own average. Both use IFS,
+HRRR, forecast weather, and local and national records of past errors, including the errors of
+their own starting averages. Neither reads the map position or calendar date directly.
+Each component caps dew point at temperature and floors wind at zero before blending.
+
+The record is kept against NOAA's hourly surface analysis (URMA), because that exists at every spot of
+the map and airport readings do not. `ml/record.py` keeps it on the 0.1 degree grid
+(`.github/workflows/ai-record.yml`, daily, files in the `ai-record` release) and `ml/mix3b_grid.py`
+runs the trees on the map inside the same whole-grid read the gust and cloud trees use.
+
+The test (`.github/workflows/ai-mix3b-train.yml`, Thursdays) is forward in time: the newest ten months
+in two-month windows, each forecast by trees that only saw runs started 8 days or more before the
+window; one airport in five is never shown to any trees, and the GFS correction used in the test never
+saw those airports or anything after the test began. The yardstick is the stage 1 recipe refitted the
+same way on the same rows. A field replaces the stage 1 number on the maps only if every gate holds
+(`gates` in `ml/mix3b.py`): at least 2% less miss at new places with the whole 90% range above zero,
+no lead group measurably worse, the known airports not measurably worse, still ahead since NOAA's NBM
+v5.0, ahead on the newest six weeks held out of all training, not measurably worse with any one model
+or the record missing. The ranges of stage 3A are straightened again around the 3B number and must
+pass their own checks on the 3B test's forecasts (`--b3` of `conftrain`). On those forecasts the check
+"places the range trees never saw" is a small slice (one set of two-week blocks at one airport in
+five, about 17 runs), where ranges that pass over the whole history can sit just outside 77-83%. So
+there each lead group passes when it is inside 77-83%, or no further from 80% than today's ranges
+are on the same rows plus half a point; the report prints both. The public report is
+`mix3b-v1.native-report.json` in the `ml-data` release.
+
+The two sets of trees and the held-out forecasts carry a shared build ID. The map requires matching
+range calibration, passing field and gust checks, and a record no more than two days old with at
+least five distinct runs in its window. The range comparison pairs finite forecasts by run, place
+and lead. If the data needed for a cell are missing, it keeps stage 1. The spot file's `mix3b` byte
+marks each field that actually changed (1 for temperature, 2 for dew point, 4 for wind).
+
+`AI_3B=shadow` (default) on the map job works 3B out and logs how far it is from stage 1 without putting it on
+the maps. `AI_3B=on` publishes eligible fields and `AI_3B=off` skips it. The map workflow reads it from the repository variable `AI_3B`
+(Settings, Variables), so 3B can be switched back to stage 1 without a code change.

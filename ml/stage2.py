@@ -108,7 +108,7 @@ def pooled(fn, leads, workers):
     return out
 
 
-def gfs_run(day, lats, lons, hh="00"):
+def gfs_run(day, lats, lons, hh="00", leads=None):
     ymd = day.strftime("%Y%m%d")
 
     def one(h):
@@ -144,10 +144,10 @@ def gfs_run(day, lats, lons, hh="00"):
             o["p6"] = g["p6"]
         return h, o
 
-    return pooled(one, LEADS, 6)
+    return pooled(one, leads or LEADS, 6)
 
 
-def nbm_run(run, lats, lons):
+def nbm_run(run, lats, lons, leads=None):
     def one(h):
         acc = f"{h - 6}-{h} hour acc fcst"
         now = f"{h} hour fcst"
@@ -172,10 +172,10 @@ def nbm_run(run, lats, lons):
         o["pop6"] = g.get("pop6", np.full(len(lats), np.nan))
         return h, o
 
-    return pooled(one, LEADS, 6)
+    return pooled(one, leads or LEADS, 6)
 
 
-def hrrr_run(run, lats, lons):
+def hrrr_run(run, lats, lons, leads=None):
     def one(h):
         want = {"t": lambda v, l, f, r: v == "TMP" and l == "2 m above ground",
                 "td": lambda v, l, f, r: v == "DPT" and l == "2 m above ground",
@@ -205,7 +205,7 @@ def hrrr_run(run, lats, lons):
         o["tp"] = g.get("tp")
         return h, o
 
-    out = pooled(one, HRRR_LEADS, 4)
+    out = pooled(one, [h for h in HRRR_LEADS if not leads or h in leads], 4)
     running_total(out)
     return out
 
@@ -236,7 +236,7 @@ def ec_message(msg, lats, lons):
     return sample_any(msg, lats, lons), units
 
 
-def ec_run(run, lats, lons, src, workers=3, fetch=None):
+def ec_run(run, lats, lons, src, workers=3, fetch=None, leads=None):
     """One ECMWF run (src "ifs", "aifs" or "aifs-single") from the AWS copy, which keeps the history
     (or through `fetch`, for a fresh run that the faster copies still hold)."""
     def aws(path, headers=None):
@@ -273,9 +273,10 @@ def ec_run(run, lats, lons, src, workers=3, fetch=None):
             o["tp"] = g["tp"] * (1000 if units["tp"] == "m" else 1)
         return h, o
 
-    out = pooled(one, LEADS, workers)
-    missed = [h for h in LEADS if h not in out]
-    if missed and len(missed) < len(LEADS):  # ECMWF's copy turns busy downloaders away: one slower pass
+    leads = leads or LEADS
+    out = pooled(one, leads, workers)
+    missed = [h for h in leads if h not in out]
+    if missed and len(missed) < len(leads):  # ECMWF's copy turns busy downloaders away: one slower pass
         time.sleep(15)
         for h in missed:
             v = one(h)[1]
@@ -285,12 +286,13 @@ def ec_run(run, lats, lons, src, workers=3, fetch=None):
     return out
 
 
-def run_block(day, lats, lons, log=print, hh="00", ec_fetch=None):
-    """A[lead, place, COLS] for one run (the history is all 00Z; the maps also read 12Z runs)."""
+def run_block(day, lats, lons, log=print, hh="00", ec_fetch=None, leads=None):
+    """A[lead, place, COLS] for one run (the history is all 00Z; the maps also read 12Z runs).
+    With `leads`, only those hours are read (the rest stay blank): the record job needs the first 48."""
     run = day.strftime("%Y%m%d") + hh
-    jobs = {"gfs": lambda: gfs_run(day, lats, lons, hh), "nbm": lambda: nbm_run(run, lats, lons),
-            "hrrr": lambda: hrrr_run(run, lats, lons), "aifs": lambda: ec_run(run, lats, lons, aifs_src(day), fetch=ec_fetch),
-            "ifs": lambda: ec_run(run, lats, lons, "ifs", fetch=ec_fetch)}
+    jobs = {"gfs": lambda: gfs_run(day, lats, lons, hh, leads), "nbm": lambda: nbm_run(run, lats, lons, leads),
+            "hrrr": lambda: hrrr_run(run, lats, lons, leads), "aifs": lambda: ec_run(run, lats, lons, aifs_src(day), fetch=ec_fetch, leads=leads),
+            "ifs": lambda: ec_run(run, lats, lons, "ifs", fetch=ec_fetch, leads=leads)}
     got = {}
     with cf.ThreadPoolExecutor(max_workers=5) as pool:
         futs = {s: pool.submit(f) for s, f in jobs.items()}
@@ -346,11 +348,13 @@ def lambert_at(grid, lats, lons):
     return v
 
 
-def truth_hour(when, lats, lons):
-    """TRUTH values at the places for one valid hour (a datetime, UTC)."""
+def truth_hour(when, lats, lons, rain=True):
+    """TRUTH values at the places for one valid hour (a datetime, UTC). rain=False leaves the rain file unread."""
     out = np.full((len(lats), len(TRUTH)), np.nan, dtype=np.float32)
     ymd, hh = when.strftime("%Y%m%d"), when.strftime("%H")
     try:  # rain in the 6 hours ending now
+        if not rain:
+            raise LookupError("not asked for")
         g = decode(get(f"{URMA}/urma2p5.{ymd}/urma2p5.{ymd}{hh}.pcp_06h.wexp.grb2", tries=3))
         out[:, TC["p6"]] = lambert_at(g, lats, lons)
     except Exception:  # noqa: BLE001
