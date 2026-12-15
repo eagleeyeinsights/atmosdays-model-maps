@@ -15,8 +15,10 @@ collect. Measured on the stage 2 history (ml/stage2.py) at the 406 airports, for
   - and without the map position and the calendar date, which let the stage 1 trees memorise their
     airports and particular spells of weather.
 
-Same kind of trees (LightGBM), same target (what the airport measured minus the average of the
-corrected GFS, ECMWF AIFS and NOAA NBM). The test is forward in time: the newest ten months are cut
+Each field combines two independently fitted residual forecasts, weighted 60% with the corrected
+GFS and 40% without it. Each starts from its own GFS, AIFS and NBM average and keeps the recent
+errors of that average. Neither the corrected GFS nor its record enters the second model.
+The test is forward in time: the newest ten months are cut
 into two-month windows, and every forecast scored in a window comes from trees that only saw runs
 started at least 8 days before that window. One airport in five is never shown to any trees ("new
 places"; the GFS correction used in the test never saw them either, nor anything after the test
@@ -32,6 +34,7 @@ import datetime as dt
 import json
 import os
 import warnings
+import uuid
 
 import numpy as np
 
@@ -67,6 +70,11 @@ def names(voices=VOICES):
 
 PLAIN, REC, NAT = names()
 FEATURES = PLAIN + WX + REC + NAT
+RAW_SRCS = SRCS + ["base"]
+RAW_PLAIN, RAW_REC, RAW_NAT = names(SRCS)
+RAW_FEATURES = RAW_PLAIN + WX + RAW_REC + RAW_NAT
+WEIGHTS = {"corrected": 0.6, "raw": 0.4}
+VERSION = 2
 F = {k: i for i, k in enumerate(FEATURES)}
 # The stage 1 recipe (ml/mix.py FEATURES), for the side-by-side test on the same rows.
 STAGE1 = (["lead", "solar_hour", "doy_sin", "doy_cos", "lat", "lon"] + [f"{s}_{v}" for s in ("gfs", "ai", "aifs", "nbm") for v in VARS]
@@ -309,9 +317,11 @@ BOOT = 500
 # The website's own tuning at a saved place (contractor-app/worker/aiforecast.js: tuneAmount, LOOK_DAYS), for the
 # "no double correction" gate.
 SITE_TUNE_K, SITE_MAX_TUNE_F, SITE_LOOK_DAYS = 14, 4, 30
-# A field kept on the stage 1 number whatever its gates say. Owner's decision of 2026-12-14: wind missed the
-# size gate in the first full test (0.8% against the 2% asked) and keeps the stage 1 number.
-HELD = {"ws": "kept on the stage 1 number by decision of 2026-12-14 (it missed the size gate in the first full test)"}
+
+
+def combine(corrected, raw):
+    """Average completed forecasts, never corrections relative to different baselines."""
+    return (WEIGHTS["corrected"] * corrected.astype(np.float64) + WEIGHTS["raw"] * raw).astype(np.float32)
 
 
 def _hours(day):
@@ -419,10 +429,13 @@ class Tables:
         A, init = H["A"], H["init"]
         self.R, _, self.P = A.shape[:3]
         f = inputs(A, init, lons, ai, lats=lats)
-        Wn = diary_record(run_stats(f, H["urma"]), init)
-        rec = record_inputs(record_values(Wn), f["solar_hour"])
-        nat = record_inputs(record_values(Wn.sum(1)), f["solar_hour"], prefix="nat_")
-        self.names = list(dict.fromkeys(STAGE1 + FEATURES))
+        raw = ai is None
+        srcs = RAW_SRCS if raw else REC_SRCS
+        Wn = diary_record(run_stats(f, H["urma"], srcs), init)
+        rec = record_inputs(record_values(Wn, srcs), f["solar_hour"], srcs=srcs)
+        nat = record_inputs(record_values(Wn.sum(1), srcs), f["solar_hour"], prefix="nat_", srcs=srcs)
+        self.names = RAW_FEATURES if raw else list(dict.fromkeys(STAGE1 + FEATURES))
+        self.record_cols = RAW_REC + RAW_NAT if raw else REC + NAT
         self.col = {k: i for i, k in enumerate(self.names)}
         self.X = table({**f, **rec, **nat}, self.names)
         n = NL * self.P
@@ -440,9 +453,9 @@ class Tables:
         """The rows of these runs with `kind` taken away ("norec": the record; else a voice, see `without`)."""
         Xa = self.X[self.rows_of(runs)].copy()
         if kind == "norec":
-            Xa[:, [self.col[k] for k in REC + NAT]] = np.nan
+            Xa[:, [self.col[k] for k in self.record_cols]] = np.nan
             return Xa
-        ai = {v: self.ai[v][runs] for v in VARS}
+        ai = None if self.ai is None else {v: self.ai[v][runs] for v in VARS}
         A2, ai2 = without(self.H["A"][runs], ai, kind)
         f2 = inputs(A2, self.H["init"][runs], self.lons, ai2, lats=self.lats)
         for k, x in f2.items():                         # the record stays: it is about earlier runs
@@ -451,7 +464,8 @@ class Tables:
         return Xa
 
 
-ARMS = {"stage1": (STAGE1, STAGE1_COPIES), "b3": (FEATURES, tuple(k for k, _ in COPIES))}
+AUGMENT = tuple(k for k, _ in COPIES)
+ARMS = {"stage1": (STAGE1, STAGE1_COPIES), "b3": (FEATURES, AUGMENT), "raw": (RAW_FEATURES, AUGMENT)}
 
 
 def copy_runs(R, seed=7):
@@ -465,20 +479,24 @@ def fit(T, arm, train_runs, places, copies, log=print, rounds=ROUNDS):
     import lightgbm as lgb
     feats, kinds = ARMS[arm]
     ci = [T.col[k] for k in feats]
-    n = NL * T.P
     pl = np.tile(np.asarray(places, dtype=bool), NL)        # one run's rows: lead by lead, place by place
-    parts_x, parts_y = [], []
-    for kind in (None,) + tuple(kinds):
-        runs = np.asarray(train_runs) if kind is None else np.intersect1d(train_runs, copies[kind])
-        if not len(runs):
-            continue
-        rows = T.rows_of(runs)[np.tile(pl, len(runs))]
-        Xa = T.X[rows] if kind is None else T.copy(kind, runs)[np.tile(pl, len(runs))]
-        parts_x.append(Xa[:, ci])
-        parts_y.append(T.y[rows])
-        del Xa
-    X, y = np.concatenate(parts_x), np.concatenate(parts_y)
-    del parts_x
+    # Build the training matrix once. Limit temporary copies to a few runs at a time.
+    groups = [(None, train_runs)] + [(kind, np.intersect1d(train_runs, copies[kind])) for kind in kinds]
+    count = sum(len(runs) for _, runs in groups) * int(pl.sum())
+    X = np.empty((count, len(ci)), np.float32)
+    y = np.empty((count, len(VARS)), np.float32)
+    pos = 0
+    for kind, runs in groups:
+        for i in range(0, len(runs), 8):
+            batch = runs[i:i + 8]
+            mask = np.tile(pl, len(batch))
+            rows = T.rows_of(batch)[mask]
+            stop = pos + len(rows)
+            Xa = T.X[rows] if kind is None else T.copy(kind, batch)[mask]
+            X[pos:stop] = Xa[:, ci]
+            y[pos:stop] = T.y[rows]
+            pos = stop
+            del Xa
     out = {}
     for vi, v in enumerate(VARS):
         b = feats.index(f"base_{v}")
@@ -504,6 +522,7 @@ def forward_test(T, log=print, rounds=ROUNDS):
     N = len(T.X)
     known = np.arange(T.P) % NEW_EVERY != 0
     copies = copy_runs(T.R)
+    raw = Tables(H, None, T.lats, T.lons)
 
     def one(a, b, label, pred, wo):
         te_runs = np.flatnonzero((init >= a) & (init < b))
@@ -511,25 +530,37 @@ def forward_test(T, log=print, rounds=ROUNDS):
         if not len(te_runs) or not len(tr_runs):
             return None
         rows = T.rows_of(te_runs)
-        gone = {kind: T.copy(kind, te_runs) for kind, _ in COPIES}
-        for arm in ARMS:
+        for arm in ("stage1", "b3"):
             bst = fit(T, arm, tr_runs, known, copies, log, rounds)
-            pred[arm][rows] = predict(T, arm, bst, T.X[rows])
-            for kind in ARMS[arm][1]:
-                wo[arm].setdefault(kind, np.full((N, 3), np.nan, dtype=np.float32))[rows] = predict(T, arm, bst, gone[kind])
+            alt = fit(raw, "raw", tr_runs, known, copies, log, rounds) if arm == "b3" else None
+
+            def forecast(kind=None):
+                X = T.copy(kind, te_runs) if kind else T.X[rows]
+                first = predict(T, arm, bst, X)
+                if alt is None:
+                    return first
+                Z = raw.copy(kind, te_runs) if kind else raw.X[rows]
+                return combine(_fix(first), _fix(predict(raw, "raw", alt, Z)))
+
+            pred[arm][rows] = forecast()
+            if wo is not None:
+                for kind in ARMS[arm][1]:
+                    if kind not in wo[arm]:
+                        wo[arm][kind] = np.full((N, 3), np.nan, dtype=np.float32)
+                    wo[arm][kind][rows] = forecast(kind)
             log(f"3B test {label}: {arm} scored {len(te_runs)} runs from {len(tr_runs)} earlier runs ({bst['rows']:,} training rows)")
         return {"label": label, "runs": int(len(te_runs)), "trainedOn": int(len(tr_runs)), "from": _date(init[te_runs[0]]).isoformat(),
                 "to": _date(init[te_runs[-1]]).isoformat()}
 
-    blank = lambda: {arm: np.full((N, 3), np.nan, dtype=np.float32) for arm in ARMS}  # noqa: E731
-    out = {"pred": blank(), "without": {arm: {} for arm in ARMS}, "windows": [],
-           "newest": {"pred": blank(), "without": {arm: {} for arm in ARMS}}}
+    blank = lambda: {arm: np.full((N, 3), np.nan, dtype=np.float32) for arm in ("stage1", "b3")}  # noqa: E731
+    out = {"pred": blank(), "without": {"stage1": {}, "b3": {}}, "windows": [],
+           "newest": {"pred": blank()}}
     for a, b, label in test_windows(init, H["complete"]):
         w = one(a, b, label, out["pred"], out["without"])
         if w:
             out["windows"].append(w)
     last = int(init[H["complete"]].max())
-    out["newest"]["window"] = one(last - (NEWEST_DAYS - 1) * 24, last + 1, f"newest {NEWEST_DAYS} days", out["newest"]["pred"], out["newest"]["without"])
+    out["newest"]["window"] = one(last - (NEWEST_DAYS - 1) * 24, last + 1, f"newest {NEWEST_DAYS} days", out["newest"]["pred"], None)
     return out
 
 
@@ -558,7 +589,7 @@ class Gain:
         picks = self.rng.choice(have, (BOOT, len(have)))
         g = 100 * (1 - s1[picks].sum(1) / s0[picks].sum(1))
         return {"ref": round(float(e_ref[m].mean()), 3), "new": round(float(e_new[m].mean()), 3), "rows": int(m.sum()), "runs": int(len(have)),
-                "gain": round(float(100 * (1 - s1.sum() / s0.sum())), 2), "lo": round(float(np.percentile(g, 5)), 2), "hi": round(float(np.percentile(g, 95)), 2)}
+                "gain": float(100 * (1 - s1.sum() / s0.sum())), "lo": float(np.percentile(g, 5)), "hi": float(np.percentile(g, 95))}
 
 
 def site_tuning(pred_t, obs_t, init, leads=LEADV):
@@ -609,7 +640,6 @@ def score(T, ft):
     P = {a: _fix(p) for a, p in ft["pred"].items()}
     WO = {a: {k: _fix(p) for k, p in d.items()} for a, d in ft["without"].items()}
     NP = {a: _fix(p) for a, p in ft["newest"]["pred"].items()}
-    NWO = {a: {k: _fix(p) for k, p in d.items()} for a, d in ft["newest"]["without"].items()}
     out = {}
     for vi, v in enumerate(VARS):
         yv = y[:, vi]
@@ -678,9 +708,9 @@ def gates(rep):
     newest = (rep.get("newest") or {}).get("newPlaces")
     wo = rep.get("without") or {}
     g = {"size": bool(n and n["gain"] >= MIN_GAIN and n["lo"] > 0),
-         "everyLead": bool(rep.get("byLead")) and all(_not_worse(x) for x in rep["byLead"].values()),
+         "everyLead": all(_not_worse(rep.get("byLead", {}).get(label)) for _, _, label in LEAD_GROUPS),
          "knownAirports": _not_worse(rep.get("knownAirports")),
-         "sinceModelChange": since is None or since["lo"] > 0,
+         "sinceModelChange": bool(since and since["lo"] > 0),
          "newestSixWeeks": bool(newest and newest["gain"] > 0),
          "modelMissing": all(_not_worse(wo.get(k, {}).get("newPlaces")) for k, _ in COPIES if k != "norec"),
          "recordMissing": _not_worse(wo.get("norec", {}).get("newPlaces"))}
@@ -690,13 +720,9 @@ def gates(rep):
 
 
 def passes(report):
-    """{target: bool}: the field's 3B number replaces stage 1's. Every gate but siteTuning must hold (that one
-    switches the website's tuning, not the field), and the field must not be held."""
-    out = {}
-    for v, name in TARGETS.items():
-        g = (report.get(name) or {}).get("gates") or {}
-        out[name] = bool(g) and all(ok for k, ok in g.items() if k != "siteTuning") and v not in HELD
-    return out
+    """Only the tuning check controls a separate site setting."""
+    required = {"size", "everyLead", "knownAirports", "sinceModelChange", "newestSixWeeks", "modelMissing", "recordMissing"}
+    return {name: all(report.get(name, {}).get("gates", {}).get(k, False) for k in required) for name in TARGETS.values()}
 
 
 def train(data, local_native, stations, out_path, log=print, keep=None, rounds=ROUNDS):
@@ -717,9 +743,10 @@ def train(data, local_native, stations, out_path, log=print, keep=None, rounds=R
     log(f"3B: {len(T.X):,} rows x {len(T.names)} inputs; a record for {T.rec_present:.1%} of rows")
     ft = forward_test(T, log, rounds)
     report = score(T, ft)
+    build_id = uuid.uuid4().hex
     if keep:
         os.makedirs(keep, exist_ok=True)
-        np.savez_compressed(os.path.join(keep, "mix3b-held.npz"), init=init, obs=H["obs"], new_every=NEW_EVERY,
+        np.savez_compressed(os.path.join(keep, "mix3b-held.npz"), init=init, obs=H["obs"], new_every=NEW_EVERY, build_id=build_id, version=VERSION,
                             stage1=_fix(ft["pred"]["stage1"]).reshape(T.R, NL, T.P, 3), b3=_fix(ft["pred"]["b3"]).reshape(T.R, NL, T.P, 3))
     windows, newest = ft["windows"], ft["newest"]["window"]
     del ft, T
@@ -730,21 +757,26 @@ def train(data, local_native, stations, out_path, log=print, keep=None, rounds=R
     T = Tables(H, corrected_gfs(prod, A, init, lats, lons, H["zs"]), lats, lons)
     runs = np.flatnonzero(H["in_mix"])
     final = fit(T, "b3", runs, np.ones(T.P, dtype=bool), copy_runs(T.R, seed=11), log, rounds)
+    del T
+    raw = Tables(H, None, lats, lons)
+    second = fit(raw, "raw", runs, np.ones(raw.P, dtype=bool), copy_runs(raw.R, seed=11), log, rounds)
     ok = passes(report)
     through = _date(init[runs[-1]]).isoformat()
     made = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    rep = {"version": 1, "trained": made, "trainedThrough": through,
-           "kind": "LightGBM trees mixing the corrected GFS, ECMWF AIFS, NOAA NBM, ECMWF IFS and NOAA HRRR; they read each model's "
-                   "30-day record against NOAA's surface analysis and the weather; they predict measured minus the average of the first three",
+    rep = {"version": VERSION, "buildId": build_id, "weights": WEIGHTS, "trained": made, "trainedThrough": through,
+           "kind": "60% of a blend using corrected GFS and 40% of an independently trained blend using raw GFS. "
+                   "Both use AIFS, NBM, IFS, HRRR, forecast weather and local and national 30-day URMA records.",
            "test": {"what": "forward in time: each two-month window is forecast by trees that only saw runs started at least "
                             f"{GAP_DAYS} days before it; one airport in {NEW_EVERY} is never shown to any trees (new places). "
                             "Gains are % less average miss than the stage 1 recipe refitted the same way on the same rows, "
                             "with the 90% range from resampling runs.",
                     "windows": windows, "newest": newest, "minGain": MIN_GAIN},
-           "report": report, "passes": ok, "held": {TARGETS[v]: why for v, why in HELD.items()},
+           "report": report, "passes": ok, "rawInputs": len(RAW_FEATURES),
            "rows": final["rows"], "runs": int(len(runs)), "inputs": len(FEATURES), "credit": ECMWF_CREDIT}
     with open(out_path, "w") as f:
-        json.dump({"version": 1, "features": FEATURES, "voices": VOICES, "targets": {TARGETS[v]: final[v].model_to_string() for v in VARS},
+        json.dump({"version": VERSION, "buildId": build_id, "weights": WEIGHTS, "rawFeatures": RAW_FEATURES,
+                   "rawTargets": {TARGETS[v]: second[v].model_to_string() for v in VARS},
+                   "features": FEATURES, "voices": VOICES, "targets": {TARGETS[v]: final[v].model_to_string() for v in VARS},
                    "passes": ok, "siteTuning": bool(report[TARGETS["t"]]["gates"].get("siteTuning", True)),
                    # the line the website prints: the gain at new places in the test
                    "test": {name: {**report[name]["newPlaces"], "from": report[name]["from"], "to": report[name]["to"]} for name in TARGETS.values() if ok[name]},

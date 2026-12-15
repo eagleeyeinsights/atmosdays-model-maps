@@ -34,9 +34,9 @@ RUN_HOURS = sorted(set(range(1, 49)) | set(HOURS))
 # The website reads one spot's numbers with one small read: [cell][field][hour], one byte each.
 GRID = {"west": -126.0, "south": 21.5, "step": 0.1, "nx": 600, "ny": 290,
         # tlo/thi, wlo/whi, glo/ghi: how far below / above the temperature, wind and gust numbers the 80% range reaches (ml/conf_grid.py)
-        "fields": ["t", "td", "ws", "pop", "rain", "wx", "gust", "sky", "mslp", "snow", "tlo", "thi", "wlo", "whi", "glo", "ghi"],
+        "fields": ["t", "td", "ws", "pop", "rain", "wx", "gust", "sky", "mslp", "snow", "tlo", "thi", "wlo", "whi", "glo", "ghi", "mix3b"],  # bit mask per cell/hour: 1 temperature, 2 dew point, 4 wind
         "offsets": {"t": 80, "td": 80, "ws": 0, "pop": 0, "rain": 0, "wx": 0, "gust": 0, "sky": 0, "mslp": -900, "snow": 0,  # pressure is stored as hPa - 900
-                    "tlo": 0, "thi": 0, "wlo": 0, "whi": 0, "glo": 0, "ghi": 0},
+                    "tlo": 0, "thi": 0, "wlo": 0, "whi": 0, "glo": 0, "ghi": 0, "mix3b": 0},
         # snow in tenths of an inch; rain in hundredths of an inch (6 hours ending at each hour); range reaches in fifths of a degree / mph
         "scales": {"rain": 100, "snow": 10, "tlo": 5, "thi": 5, "wlo": 5, "whi": 5, "glo": 5, "ghi": 5},
         # 254 is the top of a byte: a stored 254 means "this much or more" (2.54+ in of rain, 25.4+ in of snow in 6 hours)
@@ -48,8 +48,7 @@ GRID = {"west": -126.0, "south": 21.5, "step": 0.1, "nx": 600, "ny": 290,
 DETAIL_THROUGH = 48
 OUTLOOK_NOTE = "Broad outlook: single storms are not drawn this far ahead."
 CREDIT = "Contains ECMWF AIFS and IFS data, © ECMWF, CC BY 4.0. NOAA GFS, NBM and HRRR."
-NOTE = ("AtmosDays AI: our own forecast, mixed from NOAA's GFS (corrected by our model), ECMWF's AI model "
-        "and NOAA's National Blend by trees that learned from 2024-2026 forecasts at 406 airports. "
+NOTE = ("AtmosDays AI combines forecasts from NOAA and ECMWF with trees trained on past forecasts at US airports. "
         "Gusts and cloud cover are NOAA's blend corrected by trees that also read the GFS, ECMWF and HRRR. Rain amounts are liquid equivalent (rain plus melted snow and ice). Snowfall is NOAA's blended snowfall, as NOAA gives it (ours needs a winter of measured snow to learn from). Sea-level pressure is the GFS, ECMWF and HRRR average corrected by trees that learned from airport barometers. Rain chance and amount come from another set of trees that also read ECMWF's main model and "
         "NOAA's HRRR, tested against NOAA's blend at 1,900 places. Hours 1 to 48: the hourly maps take each "
         "storm's shape, the rain, snow or ice type and the lightning (black outline) from the HRRR and the amounts from "
@@ -300,20 +299,57 @@ def cell_pixels(ar):
     return np.meshgrid(rows, cols, indexing="ij")
 
 
+def with_ranges(run, h, g, pa, log=print):
+    """Commit a candidate hour and its ranges together, or recompute on the original mix."""
+    from ml import conf_grid, mix3b_grid
+
+    def finish(hour):
+        if hour.get("gust") is not None and hour.get("ws") is not None:
+            hour["gust"] = np.maximum(hour["gust"], hour["ws"])
+        hour.update(conf_grid.ranges(run, h, hour, pa, log))
+        return hour
+
+    try:
+        b3 = mix3b_grid.hour(run, h, pa, log)
+        if b3:
+            trial = dict(g)
+            changed = mix3b_grid.replace(trial, b3, log if h in (24, 120) else None)
+            if changed:
+                trial["stage1"] = changed
+                finish(trial)
+                # Dew point is validated but has no public interval in the spot file.
+                required = (set(changed) & set(conf_grid.OUT)) | {"gust"}
+                edges = [k for v in required for k in conf_grid.OUT[v]]
+                if all(trial.get(k) is not None for k in edges):
+                    active = trial["mix3b"] != 0
+                    valid = np.logical_and.reduce([np.isfinite(trial[k]) & (trial[k] >= 0) for k in edges])
+                    if np.all(valid | ~active):
+                        return trial
+                    if np.any(valid & active):
+                        # Missing ensemble cells keep their original points and original ranges.
+                        old = finish(dict(g))
+                        revert = active & ~valid
+                        ranges = [key for pair in conf_grid.OUT.values() for key in pair if key in trial]
+                        for k in ("t", "td", "ws", "gust", *ranges):
+                            trial[k] = np.where(revert, old.get(k, np.nan), trial[k])
+                        trial["mix3b"][revert] = 0
+                        return trial
+                log(f"  atmosai {run} +{h}h: missing 3B ranges, keeping stage 1")
+    except Exception as e:
+        log(f"  atmosai {run} +{h}h: no 3B ({e!r})")
+    try:
+        return finish(g)
+    except Exception as e:
+        log(f"  atmosai {run} +{h}h: no ranges ({e!r})")
+        return g
+
+
 def fields(run, h):
     """One hour's numbers. The 6-hourly hours carry the mix and the rain trees; hours 1-48 also carry
     the storm detail (h not in HOURS: only that)."""
     from render_models import area
     from ml import gc_grid, rain_grid, storm_grid
     g = mixed(run, h) if h in HOURS else {}
-    if h in HOURS and g.get("t") is not None:
-        try:  # stage 3B: its temperature / dew point where they passed every gate; stage 1's stay everywhere else
-            from ml import mix3b_grid
-            b3 = mix3b_grid.hour(run, h, grid_area())
-            if b3:  # g["stage1"]: what stage 1 said for the fields 3B replaced (the ranges need to know whose number it is)
-                g["stage1"] = mix3b_grid.replace(g, b3, log=(lambda m: print(f"  atmosai {run} +{h}h: {m}", flush=True)) if h in (24, 120) else None)
-        except Exception as e:  # noqa: BLE001  3B can't stop the maps
-            print(f"  atmosai {run} +{h}h: no 3B ({e!r})", flush=True)
     out, rain, show = {}, None, rain_grid.shown()
     if show["chance"]:
         try:
@@ -332,7 +368,7 @@ def fields(run, h):
         try:
             r = gc_grid.whole_run(run, grid_area())[h]
             if r.get("gust") is not None:
-                g["gust"] = np.maximum(r["gust"], g["ws"]) if g.get("ws") is not None else r["gust"]  # a gust is never under the wind
+                g["gust"] = r["gust"]
             if r.get("tcc") is not None:
                 g["sky"] = r["tcc"]
             if r.get("mslp") is not None:
@@ -340,11 +376,7 @@ def fields(run, h):
         except Exception as e:  # noqa: BLE001  gusts and cloud can't stop the other maps
             print(f"  atmosai {run} +{h}h: no gusts or cloud ({e!r})", flush=True)
     if h in HOURS and g.get("t") is not None:
-        try:
-            from ml import conf_grid
-            g.update(conf_grid.ranges(run, h, g, grid_area()))  # additions only: the numbers above are not changed
-        except Exception as e:  # noqa: BLE001  the forecast goes out without ranges
-            print(f"  atmosai {run} +{h}h: no ranges ({e!r})", flush=True)
+        g = with_ranges(run, h, g, grid_area())
     if rain and show["amount"]:
         ar = area("conus")
         try:
@@ -462,9 +494,13 @@ def points_bytes(by_hour, hours=HOURS):
         if info:
             GRID["conf"] = info
     GRID.pop("b3", None)
-    if any(p and p.get("stage1") for p in by_hour.values()):
+    bits = 0
+    for p in by_hour.values():
+        if p and p.get("mix3b") is not None:
+            bits |= int(np.bitwise_or.reduce(p["mix3b"], axis=None))
+    if bits:
         from ml import mix3b_grid
-        info = mix3b_grid.manifest()   # which numbers are stage 3B's, how it tested, each model's recent record
+        info = mix3b_grid.manifest(bits)   # which numbers are stage 3B's, how it tested, each model's recent record
         if info:
             GRID["b3"] = info
     for hi, h in enumerate(hours):

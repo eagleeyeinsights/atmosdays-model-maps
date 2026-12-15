@@ -419,8 +419,7 @@ def record(a):
     corrected = None
     if "ai" in mix3b.VOICES:
         if not mix_grid.load_models():
-            print("record: the place-learning trees are not here (no model files); nothing made", flush=True)
-            return
+            raise RuntimeError("record: the place-learning trees are missing, cannot update the record")
         corrected = lambda A, init_h: mix3b_grid.corrected(  # noqa: E731
             dt.datetime.fromtimestamp(int(init_h[0]) * 3600, dt.timezone.utc).strftime("%Y%m%d%H"), A, pa, log)
     upload = (lambda path: upload_release(a.release, path)) if a.release else None

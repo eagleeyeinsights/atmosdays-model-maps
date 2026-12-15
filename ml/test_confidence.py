@@ -135,17 +135,39 @@ def test_new_places_on_3b_rows_are_held_against_todays_ranges_on_the_same_rows()
     assert not cf.gates(rep, dict.fromkeys(names, 0.80) | {names[-1]: 0.83})["newPlaces"]
 
 
-def test_same_rows_today_reads_only_the_rows_the_3b_check_reads():
-    n = 4 * cf.MIN_ROWS
-    lead = np.full(n, 6, dtype=np.int16)
-    T = {"r": np.zeros((n, 1), dtype=np.float32), "lead": lead, "far": np.ones(n, dtype=np.int8),
-         "place": np.repeat(np.array([0, 5, 1, 0], dtype=np.int16), cf.MIN_ROWS), "run": np.repeat(np.array([0, 0, 0, 1]), cf.MIN_ROWS)}
-    fold = np.repeat(np.array([0, 0, 0, 1]), cf.MIN_ROWS)                 # run 0 is block set 0, run 1 is block set 1
-    o = {"lo": np.full(n, -1, dtype=np.float32), "hi": np.full(n, 1, dtype=np.float32)}
-    o["lo"][cf.MIN_ROWS:] = 5                                             # only the first quarter (place 0, run 0) holds
-    E = {"place": np.array([0, 0], dtype=np.int16), "run": np.array([0, 1])}
-    got = cf.same_rows_today(T, o, 0, fold, E, np.array([0, 1]))
-    assert got["day 1"] == 1.0 and got["days 6-7"] is None                # place 5, place 1 and block set 1 are left out
+def test_compare_only_matched_run_place_lead_with_finite_ranges_and_truth():
+    n = cf.MIN_ROWS + 6
+    T = {"r": np.zeros((n, 1)), "lead": np.full(n, 6), "far": np.ones(n),
+         "place": np.zeros(n, dtype=int), "run": np.arange(n)}
+    E = {k: a.copy() for k, a in T.items()}
+    E["lead"][0] = 12
+    E["run"][1] = n
+    E["place"][2] = 5
+    E["r"][3] = np.nan
+    E["far"][4] = 0
+    fold = np.zeros(n)
+    old = {"lo": np.full(n, -1.), "hi": np.ones(n)}
+    old["hi"][5] = np.nan
+    old["hi"][:5] = -0.5
+    new = {"lo": np.full(n, -1.), "hi": np.ones(n)}
+    new["hi"][-1] = -0.5
+    today, candidate, counts = cf.paired_coverage(T, old, 0, fold, E, new, fold)
+    assert counts["day 1"] == cf.MIN_ROWS and today["day 1"] == 1.0
+    assert candidate["day 1"] == (cf.MIN_ROWS - 1) / cf.MIN_ROWS
+    assert today["days 6-7"] is None and candidate["days 6-7"] is None
+    fold[-1] = 1
+    assert cf.paired_coverage(T, old, 0, fold, E, new, fold)[1]["day 1"] is None
+
+
+def test_missing_or_rounded_evidence_cannot_pass_the_range_checks():
+    rep = cf.score_ranges(*_held_back())
+    rep["recent"]["covers"] = None
+    assert not cf.gates(rep)["recent"]
+    rep["byLead"]["6"] = 0.76999
+    assert not cf.gates(rep)["everyLead"]
+    del rep["byLead"]["6"]
+    del rep["newPlaces"]["byLead"]["day 1"]
+    assert not cf.gates(rep)["everyLead"] and not cf.gates(rep)["newPlaces"]
 
 
 def test_recent_runs_are_judged_on_their_own():

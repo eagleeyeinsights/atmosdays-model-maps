@@ -84,8 +84,8 @@ jobs:
           MODELS: ${{ matrix.models }}
           FORCE: ${{ inputs.force && '--force' || '' }}
           # Stage 3B (ml/mix3b_grid.py). The repository variable AI_3B switches it without a code change:
-          # on (default), shadow (worked out and logged, the maps keep the stage 1 numbers) or off.
-          AI_3B: ${{ vars.AI_3B || 'on' }}
+          # shadow (default) logs differences and keeps stage 1. Use on to publish eligible fields or off to skip.
+          AI_3B: ${{ vars.AI_3B || 'shadow' }}
         run: python render_models.py --upload --models "$MODELS" $FORCE
       - name: Test drawing (nothing uploaded)
         if: ${{ inputs.test_only }}

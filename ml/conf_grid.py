@@ -40,6 +40,8 @@ def load_model():
                     _model["m"] = Model(json.load(f))
             except FileNotFoundError:
                 pass
+            except Exception as e:
+                print(f"Ranges unavailable, keeping stage 1 ({e!r})", flush=True)
         return _model["m"]
 
 
@@ -100,6 +102,12 @@ def ranges(run, h, g, pa, log=print):
         if v in b3 and not getattr(m, "b3_passes", {}).get(v):
             continue                         # no ranges proven around a 3B number: none rather than a wrong one
         below, above = m.ranges(v, X, f[:, FIELDS.index(v)], li, b3=True) if v in b3 else m.ranges(v, X, f[:, FIELDS.index(v)], li)
+        if v in b3:
+            from ml.mix3b import VARS
+            use = (g["mix3b"].ravel() & (1 << VARS.index(v))) != 0
+            if not use.all():
+                original = m.ranges(v, X[~use], f[~use, FIELDS.index(v)], li)
+                below[~use], above[~use] = original
         # trees step from cell to cell: soften the two reaches a little, like the forecast's own corrections
         below, above = smooth(np.where(blank, np.nan, below), ny, nx), smooth(np.where(blank, np.nan, above), ny, nx)
         if v in ("ws", "gust"):
@@ -117,11 +125,10 @@ def manifest():
             "cuts": {v: m.cuts[v] for v in OUT if m.passes.get(v) and v in m.cuts},
             "dayCuts": {v: m.day_cuts[v] for v in OUT if m.passes.get(v) and v in m.day_cuts},
             "trainedThrough": m.trained_through}
-    from ml import mix3b_grid
-    for v in OUT:                             # where the number is stage 3B's, High / Moderate / Low are cut on its own ranges
-        if v in info["fields"] and mix3b_grid.delivers().get(v) and getattr(m, "b3", {}).get(v):
-            if m.b3[v].get("cuts"):
-                info["cuts"][v] = m.b3[v]["cuts"]
-            if m.b3[v].get("dayCuts"):
-                info["dayCuts"][v] = m.b3[v]["dayCuts"]
+    # Keep standard cuts available for cells that fell back on an otherwise valid run.
+    for v in info["fields"]:
+        if getattr(m, "b3_passes", {}).get(v) and v in m.b3:
+            for name in ("cuts", "dayCuts"):
+                if m.b3[v].get(name):
+                    info.setdefault("b3", {}).setdefault(name, {})[v] = m.b3[v][name]
     return info

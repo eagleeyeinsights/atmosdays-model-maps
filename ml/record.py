@@ -27,11 +27,15 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import zipfile
 
 import numpy as np
 
 from ml import mix3b
-from ml.mix3b import REC_DAYS, REC_EVERY, REC_LEADS, REC_SRCS, STATS, VARS
+from ml.mix3b import REC_DAYS, REC_EVERY, REC_LEADS, STATS, VARS
+
+# Both recipes share the source histories, but their starting averages differ.
+REC_SRCS = mix3b.REC_SRCS + ["rawbase"]
 
 RELEASE = "ai-record"
 KEEP_DAYS = 45          # older files are removed from the release
@@ -89,7 +93,10 @@ def run_part(day, lats, lons, corrected=None, log=print, read=None, truth=None):
         T = np.stack(list(pool.map(lambda t: (truth or analysis)(t, lats, lons), whens)))[None]
     if not np.isfinite(T).any():
         return None
-    return mix3b.run_stats(f, T)[0]
+    raw = mix3b.inputs(A, [init_h], lons, leads=REC_LEADS)
+    for v in VARS:
+        f["rawbase_" + v] = raw["base_" + v]
+    return mix3b.run_stats(f, T, REC_SRCS)[0]
 
 
 def save_part(path, S):
@@ -131,8 +138,8 @@ def save_record(path, parts, cells, day, used):
     """Add the parts up and keep what the trees read: per cell the bias by night and day, the miss and the
     count, and the same pooled over the airports' cells."""
     W = np.sum(parts, axis=0)
-    bias, miss, n = mix3b.record_values(W)
-    nb, nm, _ = mix3b.record_values(W[cells[cells >= 0]].sum(0))
+    bias, miss, n = mix3b.record_values(W, REC_SRCS)
+    nb, nm, _ = mix3b.record_values(W[cells[cells >= 0]].sum(0), REC_SRCS)
     np.savez_compressed(path, bias=bias.astype(np.float16), miss=miss.astype(np.float16), n=np.minimum(n, 255).astype(np.uint8),
                         nat_bias=nb, nat_miss=nm, srcs=np.array(REC_SRCS), vars=np.array(VARS),
                         day=np.array(day.isoformat()), runs=np.array([d.isoformat() for d in used]))
@@ -157,14 +164,40 @@ def load_record(path):
                 "day": str(z["day"]), "runs": [str(d) for d in z["runs"]]}
 
 
-def record_inputs(rec, solar_hour):
-    """The REC and NAT inputs [1, lead, cell] for a run on the map, from a loaded record (None: all blank)."""
-    shape = solar_hour.shape
+def record_inputs(rec, solar_hour, raw=False):
+    """Map the shared history onto one model's training schema, including its own base."""
+    srcs = mix3b.RAW_SRCS if raw else mix3b.REC_SRCS
     if rec is None:
-        return {k: np.full(shape, np.nan, dtype=np.float32) for k in mix3b.REC + mix3b.NAT}
-    f = mix3b.record_inputs((rec["bias"][None], rec["miss"][None], rec["n"][None]), solar_hour)
-    f.update(mix3b.record_inputs((rec["nat_bias"][None], rec["nat_miss"][None], None), solar_hour, prefix="nat_"))
+        keys = mix3b.RAW_REC + mix3b.RAW_NAT if raw else mix3b.REC + mix3b.NAT
+        return {k: np.full(solar_hour.shape, np.nan, dtype=np.float32) for k in keys}
+    idx = [REC_SRCS.index("rawbase" if raw and s == "base" else s) for s in srcs]
+    # Index sources before adding the run axis so NumPy keeps the cell dimension first.
+    local = (rec["bias"][:, idx][None], rec["miss"][:, idx][None], rec["n"][None])
+    national = (rec["nat_bias"][idx][None], rec["nat_miss"][idx][None], None)
+    f = mix3b.record_inputs(local, solar_hour, srcs=srcs)
+    f.update(mix3b.record_inputs(national, solar_hour, prefix="nat_", srcs=srcs))
     return f
+
+
+def valid(rec, day, cells=None):
+    """Reject stale, incomplete or incompatible records before exposing them on a map."""
+    if not rec:
+        return False
+    try:
+        target = dt.date.fromisoformat(rec["day"])
+        runs = [dt.date.fromisoformat(s) for s in rec["runs"]]
+        if not 0 <= (day - target).days <= STALE_DAYS:
+            return False
+        if len(set(runs)) != len(runs) or len(runs) < MIN_RUNS or not set(runs).issubset(window_days(target)):
+            return False
+        n = rec["n"]
+        shape = (len(REC_SRCS), len(VARS))
+        return (n.ndim == 1 and (cells is None or len(n) == cells) and np.any(n > 0)
+                and rec["bias"].shape == (len(n), *shape, 2) and rec["miss"].shape == (len(n), *shape)
+                and rec["nat_bias"].shape == (*shape, 2) and rec["nat_miss"].shape == shape
+                and np.isfinite(rec["nat_miss"]).any())
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
 
 
 # ---- the release ---------------------------------------------------------------------------
@@ -205,7 +238,7 @@ def outdated(names, today):
 
 def for_run(run, folder, getter=None, log=print):
     """The loaded record for a map run ("YYYYMMDDHH"): the one made for its day, else for up to
-    STALE_DAYS earlier (ten runs, shifted by a day or two), else None (the trees then work without)."""
+    STALE_DAYS earlier (ten runs, shifted by a day or two), else None (the map keeps stage 1)."""
     day = dt.date(int(run[:4]), int(run[4:6]), int(run[6:8]))
     for back in range(STALE_DAYS + 1):
         path = fetch(record_name(day - dt.timedelta(days=back)), folder, getter)
@@ -215,9 +248,9 @@ def for_run(run, folder, getter=None, log=print):
             except Exception as e:  # noqa: BLE001  a cut-off download: as if not there
                 log(f"  atmosai {run}: record file unreadable ({e!r})")
                 rec = None
-            if rec:
+            if valid(rec, day) and rec["day"] == (day - dt.timedelta(days=back)).isoformat():
                 return rec
-    log(f"  atmosai {run}: no record of the last {STALE_DAYS + 1} days; the trees work without it")
+    log(f"  atmosai {run}: no record of the last {STALE_DAYS + 1} days; keeping stage 1")
     return None
 
 
@@ -236,7 +269,11 @@ def daily(folder, stations, grid, lats, lons, corrected=None, now=None, max_part
         parts, used = [], []
         for d in window_days(target):
             path = have(part_name(d))
-            S = load_part(path) if path else None
+            try:
+                S = load_part(path) if path else None
+            except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
+                log(f"record: rebuilding unreadable part for {d} ({e!r})")
+                S = None
             if S is None and ready(d, now) and made < max_parts:
                 S = run_part(d, lats, lons, corrected, log=lambda m: log("record" + m), read=read, truth=truth)
                 made += 1
@@ -264,7 +301,7 @@ def daily(folder, stations, grid, lats, lons, corrected=None, now=None, max_part
         with open(path, "w") as f:
             json.dump({"made": now.isoformat(timespec="seconds"), "against": "NOAA URMA surface analysis",
                        "what": "Average miss (forecast minus analysis) at the 406 airports' grid cells over the first 48 hours "
-                               "of ten 00Z runs in the last 30 days. Temperature and dew point in °F, wind in mph.",
+                               "of up to ten 00Z runs in the last 30 days. Temperature and dew point in °F, wind in mph.",
                        "credit": mix3b.ECMWF_CREDIT, **summary}, f, indent=1)
         wrote.append("record-latest.json")
         if upload:

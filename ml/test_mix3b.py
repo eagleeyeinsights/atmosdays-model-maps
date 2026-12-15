@@ -54,6 +54,16 @@ class Mix3bTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             M.inputs(H["A"][:, :8], H["init"], lons, None)
 
+    def test_independent_raw_component(self):
+        H, ai, lats, lons = history(R=20, P=4)
+        raw = M.Tables(H, None, lats, lons)
+        self.assertEqual(len(M.RAW_FEATURES), 102)
+        self.assertFalse(any("ai" in k.split("_") for k in M.RAW_FEATURES))
+        for v in M.VARS:
+            want = sum(H["A"][..., C[f"{k}_{v}"]] for k in ("gfs", "aifs", "nbm")) / 3
+            np.testing.assert_allclose(raw.X[:, raw.col["base_" + v]], want.ravel(), atol=1e-4)
+        np.testing.assert_allclose(M.combine(np.array([5, 6, 7]), np.array([10, 11, 12])), [7, 8, 9])
+
     def test_a_voice_taken_away(self):
         H, ai, lats, lons = history(R=2, P=3)
         A2, ai2 = M.without(H["A"], ai, "ai")
@@ -92,12 +102,15 @@ class Mix3bTests(unittest.TestCase):
 
     def test_the_gates(self):
         g = lambda gain, lo, hi: {"gain": gain, "lo": lo, "hi": hi}  # noqa: E731
-        rep = {"newPlaces": g(4.5, 4.2, 4.8), "knownAirports": g(0.7, 0.4, 1.0), "byLead": {"day 1": g(8, 7, 9), "days 6-7": g(2.7, 2, 3)},
+        rep = {"newPlaces": g(4.5, 4.2, 4.8), "knownAirports": g(0.7, 0.4, 1.0), "byLead": {label: g(3, 2, 4) for _, _, label in M.LEAD_GROUPS},
                "sinceModelChange": {"since": g(4.5, 4, 5)}, "newest": {"newPlaces": g(3.5, 2.9, 4.2)},
                "without": {k: {"newPlaces": g(1, -0.2, 2)} for k, _ in M.COPIES}, "siteTuning": {"newPlaces": g(2.4, 2.2, 2.7)}}
         self.assertTrue(all(M.gates(rep).values()))
         self.assertEqual(M.passes({"t_f": {"gates": M.gates(rep)}, "td_f": {"gates": M.gates(rep)}, "ws_mph": {"gates": M.gates(rep)}}),
-                         {"t_f": True, "td_f": True, "ws_mph": False})   # wind is held on the stage 1 number
+                         {"t_f": True, "td_f": True, "ws_mph": True})
+        self.assertFalse(M.gates({**rep, "newPlaces": g(1.996, 1, 3)})["size"])
+        self.assertFalse(M.gates({**rep, "sinceModelChange": {}})["sinceModelChange"])
+        self.assertFalse(M.gates({**rep, "byLead": {"day 1": g(8, 7, 9)}})["everyLead"])
         self.assertFalse(M.gates({**rep, "newPlaces": g(0.8, 0.6, 1.0)})["size"])             # ahead, but by less than 2%
         self.assertFalse(M.gates({**rep, "newPlaces": g(2.5, -0.1, 5)})["size"])              # 2%, but it could be nothing
         self.assertFalse(M.gates({**rep, "knownAirports": g(-0.5, -0.8, -0.1)})["knownAirports"])
@@ -141,7 +154,8 @@ class Mix3bTests(unittest.TestCase):
             M.fit = real_fit
         wins = M.test_windows(H["init"], H["complete"])
         self.assertEqual([w["label"] for w in ft["windows"]], [w[2] for w in wins][-len(ft["windows"]):])
-        for (arm, newest_seen, places), (a, _, _) in zip(seen[::2], wins[-len(ft["windows"]):]):
+        self.assertEqual([x[0] for x in seen], ["stage1", "b3", "raw"] * (len(ft["windows"]) + 1))
+        for (arm, newest_seen, places), (a, _, _) in zip(seen, [w for w in wins[-len(ft["windows"]):] for _ in range(3)]):
             self.assertLessEqual(newest_seen, a - 8 * 24)              # only runs started 8 days before the window
             self.assertFalse(places[0] or places[5])                   # airports 0 and 5 are the new places
             self.assertTrue(places[1:5].all())

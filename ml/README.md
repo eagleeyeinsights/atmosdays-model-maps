@@ -97,12 +97,12 @@ ECMWF data is CC BY 4.0: anything that shows numbers built from it shows the cre
 
 ## Stage 3B: trust that follows each model's recent record
 
-`ml/mix3b.py` is a second mix for temperature and dew point. Same kind of trees and the same target
-as the stage 1 mix, with these changes: ECMWF's main model (IFS) and NOAA's HRRR are two more voices;
-the trees read the weather of the run (cloud, rain, gusts, pressure change, 24-hour temperature change,
-how far the five models disagree); they read each model's record over the last 30 days at the place
-(00Z runs 3, 6, ... 30 days back, their first 48 hours: bias by night and by day, average miss); and
-they do not read the map position or the calendar date.
+`ml/mix3b.py` combines two independently trained forecasts for temperature, dew point and wind.
+The first contributes 60% and starts from corrected GFS, AIFS and NBM. The other contributes 40%
+and starts from raw GFS, AIFS and NBM. Each learns a correction to its own average. Both use IFS,
+HRRR, forecast weather, and local and national records of past errors, including the errors of
+their own starting averages. Neither reads the map position or calendar date directly.
+Each component caps dew point at temperature and floors wind at zero before blending.
 
 The record is kept against NOAA's hourly surface analysis (URMA), because that exists at every spot of
 the map and airport readings do not. `ml/record.py` keeps it on the 0.1 degree grid
@@ -125,9 +125,12 @@ there each lead group passes when it is inside 77-83%, or no further from 80% th
 are on the same rows plus half a point; the report prints both. The public report is
 `mix3b-v1.native-report.json` in the `ml-data` release.
 
-Wind is held on the stage 1 number (`HELD` in `ml/mix3b.py`): in the first full test it gained 0.8%,
-under the 2% asked.
+The two sets of trees and the held-out forecasts carry a shared build ID. The map requires matching
+range calibration, passing field and gust checks, and a record no more than two days old with at
+least five distinct runs in its window. The range comparison pairs finite forecasts by run, place
+and lead. If the data needed for a cell are missing, it keeps stage 1. The spot file's `mix3b` byte
+marks each field that actually changed (1 for temperature, 2 for dew point, 4 for wind).
 
-`AI_3B=shadow` on the map job works 3B out and logs how far it is from stage 1 without putting it on
-the maps; `AI_3B=off` skips it. The map workflow reads it from the repository variable `AI_3B`
+`AI_3B=shadow` (default) on the map job works 3B out and logs how far it is from stage 1 without putting it on
+the maps. `AI_3B=on` publishes eligible fields and `AI_3B=off` skips it. The map workflow reads it from the repository variable `AI_3B`
 (Settings, Variables), so 3B can be switched back to stage 1 without a code change.

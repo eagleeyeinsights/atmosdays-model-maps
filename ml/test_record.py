@@ -49,13 +49,14 @@ class RecordTests(unittest.TestCase):
     def test_one_runs_part_and_its_file(self):
         S = record.run_part(dt.date(2026, 12, 1), LATS, LONS, read=fake_read({"gfs": 2, "aifs": -1, "nbm": 0.5, "ifs": 1}), truth=fake_truth,
                             log=lambda m: None)
-        self.assertEqual(S.shape, (12, len(mix3b.REC_SRCS), 3, 5))
+        self.assertEqual(S.shape, (12, len(record.REC_SRCS), 3, 5))
         bias, miss, n = mix3b.record_values(S)
         g, a, h, b = (mix3b.REC_SRCS.index(k) for k in ("gfs", "aifs", "hrrr", "base"))
         self.assertTrue(np.allclose(bias[:, g], 2) and np.allclose(bias[:, a], -1) and np.allclose(miss[:, a], 1))
         self.assertTrue(np.isnan(bias[:, h]).all())                     # no HRRR that day: no record of it
         self.assertTrue(np.isnan(bias[:, mix3b.REC_SRCS.index("ai")]).all())  # no corrected GFS given
         self.assertTrue(np.allclose(bias[:, b], -0.25))                 # the average of AIFS and NBM
+        self.assertTrue(np.allclose(bias[:, record.REC_SRCS.index("rawbase")], 0.5))
         self.assertTrue((n == len(mix3b.REC_LEADS)).all())
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "x.npz")
@@ -95,15 +96,21 @@ class RecordTests(unittest.TestCase):
             # the inputs the trees get on the map: one value per cell, the row's own half of the day
             sun = np.full((1, 2, 12), 3.0, dtype=np.float32)
             f = record.record_inputs(rec, sun)
+            raw = record.record_inputs(rec, sun, raw=True)
+            self.assertEqual(set(raw), set(mix3b.RAW_REC + mix3b.RAW_NAT))
+            np.testing.assert_allclose(raw["rb_base_ws"], 2/3, atol=0.02)
+            np.testing.assert_allclose(f["rb_base_ws"], 0, atol=0.02)
+            self.assertFalse(record.valid({**rec, "runs": [rec["runs"][0]] * 10}, now.date(), 12))
+            self.assertFalse(record.valid(rec, now.date(), 13))
             self.assertEqual(set(f), set(mix3b.REC + mix3b.NAT))
             self.assertTrue(np.allclose(f["rb_gfs_t"], 2, atol=0.02) and np.allclose(f["nat_rm_aifs_td"], 1, atol=0.02))
             self.assertTrue(all(np.isnan(v).all() for v in record.record_inputs(None, sun).values()))
 
     def test_a_run_reads_a_record_up_to_two_days_old_and_then_none(self):
         with tempfile.TemporaryDirectory() as d:
-            S = np.ones((12, len(mix3b.REC_SRCS), 3, 5), dtype=np.float32)
+            S = np.ones((12, len(record.REC_SRCS), 3, 5), dtype=np.float32)
             record.save_record(os.path.join(d, record.record_name(dt.date(2026, 12, 12))), [S] * 5, record.airport_cells(STATIONS, GRID),
-                               dt.date(2026, 12, 12), [dt.date(2026, 12, 9)])
+                               dt.date(2026, 12, 12), record.window_days(dt.date(2026, 12, 12))[:5])
             none = lambda url, tries=2: (_ for _ in ()).throw(OSError("404"))  # noqa: E731
             self.assertEqual(record.for_run("2026121400", d, getter=none, log=lambda m: None)["day"], "2026-12-12")
             self.assertIsNone(record.for_run("2026121500", d, getter=none, log=lambda m: None))
