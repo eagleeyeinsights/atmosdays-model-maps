@@ -14,6 +14,8 @@ def check(folder):
     b3 = info.get("b3")
     if not b3 or not b3.get("fields") or not b3.get("record") or not info.get("conf"):
         raise ValueError("no 3B forecasts with records and ranges")
+    if not mix3b_grid.DEWPOINT_ON and "td" in b3["fields"]:
+        raise ValueError("3B dew point is disabled")
     data = np.fromfile(folder / info["key"], dtype=np.uint8).reshape(
         info["ny"], info["nx"], len(info["fields"]), len(info["hours"]))
     familiar = mix3b_grid.training_cells(mix_grid.grid_area())

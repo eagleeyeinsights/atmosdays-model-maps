@@ -157,7 +157,11 @@ The two 3B treesets still blend 60/40. After that step, `ml/mix3b_policy.py`
 selects a number for each field, cell and hour. Stage 1 remains in the grid
 cells containing its training airports. A missing station list leaves the map
 on stage 1. Elsewhere, a stage 1 wind of 12 mph or more cannot be reduced.
-For dew point, keep the moister of the two forecasts during the first day,
+The map workflow defaults to stage 1 dew point, including after weekly retraining.
+Only setting the separate repository variable `AI_3B_DEWPOINT=on` permits
+3B dew point, subject to the master switch and all existing gates. The private
+rehearsal honors the same field switch. Training still evaluates all fields.
+When 3B dew point is enabled, keep the moister of the two forecasts during the first day,
 when history is incomplete, or when the candidate rises at least 5 degrees F
 above the lowest candidate in the preceding 24 hours of this same run.
 The final dew point stays at or below temperature. No verifying observations

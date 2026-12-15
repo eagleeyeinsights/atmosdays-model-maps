@@ -32,6 +32,7 @@ def test_same_run_trailing_day_including_early_and_missing_hours():
 
 
 def test_replay_matches_grid_in_any_hour_order(monkeypatch):
+    monkeypatch.setattr(grid, "DEWPOINT_ON", True)
     rng = np.random.default_rng(79)
     a = rng.uniform([55, 20, 0], [80, 55, 35], (2, len(LEADS), 5, 3)).astype("f4")
     b = a + 3 * rng.normal(size=a.shape).astype("f4")
@@ -50,6 +51,17 @@ def test_replay_matches_grid_in_any_hour_order(monkeypatch):
             grid.replace(original, fields)
             np.testing.assert_array_equal(original["mix3b"], use[run, i] @ [1, 2, 4])
             np.testing.assert_array_equal(np.stack([original[k] for k in ("t", "td", "ws")], -1), expected[run, i])
+
+
+def test_disabled_dew_keeps_original_but_respects_temperature(monkeypatch):
+    monkeypatch.setattr(grid, "MODE", "on")
+    monkeypatch.setattr(grid, "DEWPOINT_ON", False)
+    original = dict(t=np.array([65., 65.]), td=np.array([60., 60.]), ws=np.array([8., 12.]))
+    fields = dict(t=np.array([57., 62.]), td=np.array([55., 61.]), ws=np.array([9., 8.]),
+                  _familiar=False, _moist=False)
+    assert set(grid.replace(original, fields)) == {"t", "ws"}
+    np.testing.assert_array_equal(original["td"], [57., 60.])
+    np.testing.assert_array_equal(original["mix3b"], [5, 1])
 
 
 def test_missing_source_has_its_own_baseline_and_forecast():
@@ -82,6 +94,10 @@ def test_station_list_and_staged_bytes(tmp_path, monkeypatch):
     flags[0] = 0
     flags[1] = 7
     data.tofile(tmp_path / "spots.bin")
+    monkeypatch.setattr(grid, "DEWPOINT_ON", False)
+    with pytest.raises(ValueError, match="disabled"):
+        check_mix3b.check(tmp_path)
+    monkeypatch.setattr(grid, "DEWPOINT_ON", True)
     check_mix3b.check(tmp_path)
     flags[0] = 7
     data.tofile(tmp_path / "spots.bin")
