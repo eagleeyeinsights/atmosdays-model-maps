@@ -58,7 +58,7 @@ def test_radar_is_hourly_and_missing_frames_leave_rain_available():
          patch.object(storm_grid, "radar", side_effect=[dbz, OSError(), None, dbz]) as read:
         first = mix_grid.draw(mix_grid.fields("sample", 1), 1)
         assert "radar" in rm.MODELS["atmosai"]["maps"]
-        assert first["radar"] == rm.radar_pic(ar, dbz, g["ptype"])
+        assert first["radar"] == rm.ai_radar_pic(dbz, g["ptype"])
         with Image.open(io.BytesIO(first["radar"])) as image:
             assert image.format == "WEBP" and image.getextrema()[3][0] == 0 < image.getextrema()[3][1]
         for h in (2, 3):
@@ -69,3 +69,18 @@ def test_radar_is_hourly_and_missing_frames_leave_rain_available():
         assert read.call_count == 4
         passes["amount"] = False
         assert "radar" not in mix_grid.shown_maps()
+
+
+def test_types_match_legend_and_survive_webp_at_adjacent_pixels():
+    kind = np.array([[1., 2., 3., 4., np.nan, 0., 1., 1.]])
+    dbz = np.array([[25., 25., 25., 25., 25., 25., 4., np.nan]])
+    colors = [tuple(rm.hexc(t["color"])) for t in rm.LEGENDS["atmosai_radar"]["types"]]
+    with Image.open(io.BytesIO(rm.ai_radar_pic(dbz, kind))) as image:
+        row = np.asarray(image)[0]
+    assert len(set(colors)) == 5
+    np.testing.assert_equal(row[:5, :3], colors)
+    np.testing.assert_equal(row[4], row[5])
+    assert not row[6:, 3].any()
+    assert all(tuple(c[:3]) == colors[-1] for c in rm.ai_radar_rgba(dbz, None)[0, :6])
+    groups = [{color for _, color in ramp} for _, ramp in rm.AI_RADAR.values()]
+    assert sum(map(len, groups)) == len(set.union(*groups))

@@ -449,7 +449,7 @@ def type_pic(ar, storm):
 
 
 def draw(f, h):
-    from render_models import area, colorize, fill, picture, radar_pic, temp_pic
+    from render_models import ai_radar_pic, area, colorize, fill, picture, temp_pic
     ar = area("conus")
     out = {}
     if f.get("t") is not None:
@@ -477,7 +477,7 @@ def draw(f, h):
         out["snow"] = picture(ar, fill(to_pixels(f["snow_total"], ar), "snow"))
     if f.get("storm"):
         if f.get("refc") is not None:
-            out["radar"] = radar_pic(ar, f["refc"], f["storm"].get("ptype"))
+            out["radar"] = ai_radar_pic(f["refc"], f["storm"].get("ptype"))
         rgba = fill(f["storm"]["rate"], "rain1")
         if f.get("maybe_px") is not None:
             rgba = striped(rgba, f["maybe_px"] & (np.nan_to_num(f["storm"]["rate"]) < 0.01))
