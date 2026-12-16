@@ -926,8 +926,8 @@ def ec_tp(run, h, src="ifs"):
     return _ec_tp[key]
 
 
-def ec_grids(run, h, src, want):
-    """The wanted ECMWF fields of one hour on the North America map pixels (precipitation is read separately)."""
+def ec_grids(run, h, src, want, ar=None):
+    """The wanted ECMWF fields of one hour on the specified grid (default North America)."""
     idx = [json.loads(x) for x in ec_get(ec_url(run, h, src) + ".index").decode().splitlines() if x.strip()]
     spans = {}
     for r in idx:
@@ -935,7 +935,8 @@ def ec_grids(run, h, src, want):
         if name and name != "tp" and name not in spans:
             spans[name] = (r["_offset"], r["_offset"] + r["_length"] - 1)
     raw = ranges_get(ec_url(run, h, src) + ".grib2", spans, fetch=ec_get)
-    ar = area("na")
+    if ar is None:
+        ar = area("na")
     return {k: decode(v).sample(ar, order=0 if k == "ptype" else 1) for k, v in raw.items()}
 
 
@@ -1912,7 +1913,7 @@ def hiresw_url(kind):
 LEVELS = (200, 300, 500, 700, 850)
 
 
-def standard_want(h):
+def standard_want(h, guidance=False):
     """Instantaneous fields, excluding probabilities, earlier hours and layer averages."""
     names = {("TMP", "2 m above ground"): "t2", ("DPT", "2 m above ground"): "d2",
              ("RH", "2 m above ground"): "rh2", ("UGRD", "10 m above ground"): "u10",
@@ -1920,7 +1921,10 @@ def standard_want(h):
              ("PRMSL", "mean sea level"): "msl", ("MSLMA", "mean sea level"): "msla",
              ("MSLET", "mean sea level"): "mslet", ("PRATE", "surface"): "prate",
              ("HGT", "1000 mb"): "z1000"}
-    for p in LEVELS:
+    if guidance:
+        names["PRES", "surface"] = "sp"
+        names["RH", "700 mb"] = "rh700"
+    for p in ((250, *LEVELS) if guidance else LEVELS):
         for var, key in (("HGT", "z"), ("UGRD", "u"), ("VGRD", "v"), ("TMP", "t")):
             if key != "t" or p >= 500:
                 names[var, f"{p} mb"] = f"{key}{p}"
@@ -2410,6 +2414,14 @@ def std_maps(ar, f, valid, want, storm=False):
     def barbs(p, gap=BARB_GAP, color=black):
         return (*w[p], gap, color) if w[p] is not None else None
 
+    if "upper" in want and f.get("b250") is not None and f.get("z250") is not None:
+        out["upper"] = upper_pic(ar, f)
+    if "h500" in want and f.get("av500") is not None and z[500] is not None:
+        out["h500"] = picture(ar, colorize(smooth(f["av500"], 3), "vort"),
+                              [(smooth(z[500], n), Z500_LINES, black, 1.0, True, False)], barbs=barbs(500))
+    if "h700" in want and f.get("rh700") is not None and z[700] is not None and w[700] is not None:
+        out["h700"] = picture(ar, colorize(f["rh700"], "rh700"),
+                              [(smooth(z[700], n), Z700_LINES, black, 0.9, True, False)], barbs=barbs(700))
     if "h200" in want and z[200] is not None and w[200] is not None:
         out["h200"] = jet_map(ar, *w[200], "jet200", z[200], Z200_LEVELS, n=n)
     if "h300" in want and z[300] is not None and w[300] is not None:
@@ -3302,8 +3314,9 @@ extend_maps("icon", UPPER + SURFACE + MOISTURE + rain_keys(3, 180),
 extend_maps("cfsv2", ["rh2", "tempw", "dew", "deww", "sky", "pwat"],
             "CFSv2 member 01 monthly averages. Humidity and dew point are estimated from monthly means. "
             "Barbs show the mean wind vector. No hourly rain or storm forecasts.")
-extend_maps("atmosai", ["rh2", "rain3", "rain9", "rain12", "rain24", "rain48", "rain120"],
-            mix_grid.NOTE + " Relative humidity uses the blended temperature and dew point. No wind direction or upper-air forecast.")
+AI_GUIDANCE = UPPER + ["upper", "h500", "h700", "pwat", "tempw", "tempwp", "deww", "mslp", "rh2"]
+extend_maps("atmosai", AI_GUIDANCE + ["rain3", "rain9", "rain12", "rain24", "rain48", "rain120"],
+            mix_grid.NOTE)
 
 # AtmosDays AI runs only when asked for by name (its own group in the workflow).
 DEFAULT_MODELS = [k for k in MODELS if k != "atmosai"]
@@ -3394,6 +3407,106 @@ def interval_rain(step, amounts, windows, save, field_hours):
                     field_hours.setdefault(key, []).append(h)
 
 
+def check_frame(data, size):
+    """Validate private frames on the renderer, without exposing them as test artifacts."""
+    with Image.open(io.BytesIO(data)) as frame:
+        if frame.format != "WEBP" or frame.size != size:
+            raise ValueError("Unexpected map format or dimensions")
+        frame.load()
+
+
+def guidance_mean(gfs, aifs):
+    """Same run and lead, on the same grid. Never pass off one source as a blend."""
+    keys = gfs.keys() & aifs.keys()
+    return {k: (gfs[k] + aifs[k]) * 0.5 for k in keys}
+
+
+def atmosai_guidance(run, h, ar):
+    """Map-only GFS/AIFS guidance. Keep it out of the trained point forecasts."""
+    pa = mix_grid.grid_area()
+    levels = (250, *LEVELS)
+    keys = {f"{var}{p}" for p in levels for var in ("z", "u", "v")}
+    keys.update(("t500", "t700", "t850", "u10", "v10"))
+    want = {k: test for k, test in standard_want(h, guidance=True).items()
+            if k in keys or k in ("pwat", "sp", "rh700")}
+    url = gfs_url(run, h)
+    spans = idx_spans(get(url + ".idx").decode(), want)
+    gfs = {k: decode(data).sample(pa) for k, data in ranges_get(url, spans).items()}
+
+    # TCW includes condensate. Integrate AIFS vapor alone before averaging
+    # with GFS precipitable water, including the thin layer below 1000 mb.
+    qkeys = {f"q{p}" for p in AI_LEVELS["q"]}
+    request = {pair: k for pair, k in AIFS_WANT.items() if k in keys or k in qkeys}
+    request["sp", None] = "sp"
+    ai = ec_grids(run, h, "aifs-single", request, ar=pa)
+    if qkeys <= ai.keys() and "sp" in ai:
+        ps = ai["sp"] / 100
+        ai["pwat"] = pwat_from_q(ai, ps) + np.maximum(ps - 1000, 0) * ai["q1000"] * 100 / 9.80665
+    if "q700" in ai and "t700" in ai:
+        ai["rh700"] = np.clip(rh_from_q(ai["q700"], ai["t700"], 700), 0, 100)
+    return guidance_fields(gfs, ai, ar)
+
+
+def guidance_fields(gfs, ai, ar):
+    """Mask a pressure surface wherever it is underground in either model."""
+    mean = guidance_mean(gfs, ai)
+    mean.pop("sp", None)
+    g = {k: mix_grid.to_pixels(v, ar) for k, v in mean.items()}
+    if "sp" in gfs and "sp" in ai:
+        above = mix_grid.to_pixels(np.minimum(gfs["sp"], ai["sp"]), ar) / 100
+    else:
+        # Keep the surface direction and column water even if terrain is unavailable.
+        return standard_units({k: v for k, v in g.items() if k in ("u10", "v10", "pwat")})
+    for p in (250, *LEVELS):
+        for var in ("z", "u", "v", "t", "rh"):
+            key = f"{var}{p}"
+            if key in g:
+                g[key] = np.where(above >= p, g[key], np.nan)
+    out = standard_units(g)
+    if {"u250", "v250", "z250"} <= g.keys():
+        out["b250"] = (g["u250"] * KT, g["v250"] * KT)
+        out["z250"] = g["z250"] / 10
+    if "rh700" in g:
+        out["rh700"] = g["rh700"]
+    if "b500" in out:
+        out["av500"] = (kinematics(g["u500"], g["v500"], ar)[1] + coriolis(ar)) * 1e5
+    return out
+
+
+def directed_wind(vector, mph):
+    """Preserve trained speed. Where the mean direction cancels, leave the barb out."""
+    u, v = vector
+    speed = np.hypot(u, v)
+    scale = np.divide(mph / 1.15078, speed, out=np.full_like(speed, np.nan),
+                      where=(speed >= 0.1) & (mph >= 0))
+    scale = np.where(mph == 0, 0, scale)
+    return u * scale, v * scale
+
+
+def atmosai_map_fields(run, h, ar, f, pics):
+    if h not in mix_grid.HOURS:
+        return {}
+    out = {}
+    if "temp" in pics:
+        out["t2"] = mix_grid.to_pixels(f["t"], ar)
+    if "dew" in pics:
+        out["d2"] = mix_grid.to_pixels(f["td"], ar)
+    if "t2" in out and "d2" in out:
+        out["rh2"] = rh_from((out["t2"] - 32) / 1.8 + 273.15, (out["d2"] - 32) / 1.8 + 273.15)
+    try:
+        guidance = atmosai_guidance(run, h, ar)
+    except Exception as e:  # the original trained forecast still works if either feed is late
+        print(f"  atmosai {run} +{h}h: no GFS/AIFS guidance ({e!r})", flush=True)
+        return out
+    vector = guidance.pop("b10", None)
+    out.update(guidance)
+    if vector is not None and "wind" in pics:
+        out["b10"] = directed_wind(vector, mix_grid.to_pixels(f["ws"], ar))
+        if f.get("mslp") is not None and "mslp" in mix_grid.shown_maps():
+            out["msl"] = mix_grid.to_pixels(f["mslp"], ar)
+    return out
+
+
 def render_model(model, run, hours, out_dir, upload, points=None, field_hours=None, radar_grids=None):
     """Draws and uploads every hour. field_hours collects, per map, the hours that have a
     picture: a map with nothing to show for an hour (rain totals at hour 0, a field a
@@ -3414,6 +3527,8 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
 
     def save(h, pics):
         for field, data in pics.items():
+            if model == "atmosai" and field in spec["maps"]:
+                check_frame(data, (ar.width, ar.height))
             key = f"{model}/{run}/{field}/{h:03d}.webp"
             if out_dir:
                 p = os.path.join(out_dir, key)
@@ -3430,15 +3545,16 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
         pics = {k: v for k, v in spec["draw"](f, h).items() if k in spec["maps"] and v}
         if std:
             if model == "atmosai":
-                if "temp" in pics and "dew" in pics and f.get("t") is not None and f.get("td") is not None:
-                    t, td = (mix_grid.to_pixels(f[k], ar) for k in ("t", "td"))
-                    f["rh2"] = rh_from((t - 32) / 1.8 + 273.15, (td - 32) / 1.8 + 273.15)
+                f.update(atmosai_map_fields(run, h, ar, f, pics))
                 if "rain1" in pics and f.get("storm") is not None:
                     with lock:
                         hourly[h] = f["storm"]["rate"]
                 if "qpf" in pics:
                     f["qpf"] = mix_grid.detailed(f.get("total_px"), f.get("total"), ar)
             want = set(spec["maps"]) - set(pics) - set(RAIN_WINDOWS)
+            if model == "atmosai":
+                # Do not redraw a surface layer that failed its held-back test.
+                want.intersection_update(AI_GUIDANCE)
             pics.update({k: v for k, v in std_maps(ar, f, start + dt.timedelta(hours=h), want,
                                                      spec["area"] == "conus").items() if v})
             if windows:
@@ -3647,6 +3763,9 @@ def main():
         past = past_runs(old, run, spec.get("keep", KEEP_RUNS))
         ar = AREAS[spec["area"]][0]
         fields, fhours = map_list(spec["maps"], done, field_hours)
+        if model == "atmosai":
+            count = sum(len(field_hours[k]) for k in fields)
+            print(f"atmosai: decoded {count} frames across {len(fields)} layers", flush=True)
         missing = [m for m in spec["maps"] if m not in fields]
         if missing:
             print(f"{model}: no pictures for {', '.join(missing)} (left off the list)", flush=True)

@@ -22,8 +22,11 @@ def test_native_zoom_preserves_grid_types_and_rain_adjustment():
 
 
 def test_zoom_published_separately_from_map_picker(tmp_path):
+    ar = rm.area("conus")
+    overview = io.BytesIO()
+    Image.new("RGBA", (ar.width, ar.height), "blue").save(overview, format="WEBP")
     spec = dict(rm.MODELS["atmosai"], fields=lambda *_: {"native_radar": ({"nx": 4}, b"grid")},
-                draw=lambda *_: {"radar": b"overview"})
+                draw=lambda *_: {"radar": overview.getvalue()})
     grids, fields = {}, {}
     with patch.dict(rm.MODELS, atmosai=spec):
         rm.render_model("atmosai", "2024052506", [1], tmp_path, False, field_hours=fields, radar_grids=grids)
