@@ -86,6 +86,18 @@ WIND_STOPS = [[5, "#d8ecf3"], [10, "#9fd3e6"], [20, "#5ab4d6"], [30, "#3b8f4f"],
 # 150+ red, with orange and yellow for the rare 190+ cores.
 JET_STOPS = [[70, "#7dd3fc"], [90, "#2f7fe0"], [110, "#6d28d9"], [130, "#c026d3"], [150, "#dc2626"],
              [190, "#f59e0b"], [210, "#fde047"]]
+# Pivotal Weather's 500 mb wind colors, read off its color bar (2026-11-22); the 700 and
+# 850 mb wind maps use them too, like Pivotal's.
+WIND500_STOPS = [
+    [20, "#e8f4fe"], [25, "#c6e7fd"], [30, "#92d2fb"], [35, "#7ba0e8"], [40, "#6d66d2"], [45, "#9c72d2"], [50, "#da90db"],
+    [55, "#ad67a6"], [60, "#ad53a5"], [65, "#ab35a2"], [70, "#9c1493"], [75, "#b40a5f"], [80, "#c80028"], [90, "#dc283c"],
+    [100, "#f05050"], [105, "#f5a05a"], [110, "#d5cd58"], [120, "#c1a53e"], [130, "#bb8725"], [140, "#ac6e16"]]
+# Rain and melted snow over a few hours (the 6-hour map's colors) and over a day or more
+# (the run-total colors).
+RAIN_SHORT = [[0.01, "#bdf0b5"], [0.1, "#4cc94c"], [0.25, "#1e9e2a"], [0.5, "#f2e33b"], [0.75, "#f39c1f"],
+              [1.0, "#e2321e"], [1.5, "#b0157f"], [2.5, "#7a2fbf"]]
+RAIN_LONG = [[0.01, "#bdf0b5"], [0.25, "#4cc94c"], [0.5, "#1e9e2a"], [1.0, "#f2e33b"], [1.5, "#f39c1f"], [2.0, "#e2321e"],
+             [3.0, "#b0157f"], [5.0, "#7a2fbf"], [8.0, "#c4b5fd"]]
 
 LEGENDS = {
     "temp": {"label": "Temperature", "unit": "°F", "stops": [
@@ -134,10 +146,7 @@ LEGENDS = {
     "ltng": {"label": "Lightning", "unit": "flashes/km² per 5 min", "stops": [
         [0.05, "#fef9c3"], [0.25, "#fde047"], [0.5, "#f59e0b"], [1, "#ef4444"], [2, "#b91c1c"], [4, "#7e22ce"]]},
     # Pivotal Weather's 500 mb wind colors, read off its color bar (2026-11-22).
-    "wind500": {"label": "500 mb wind (about 18,000 ft): the storm track", "unit": "kt", "stops": [
-        [20, "#e8f4fe"], [25, "#c6e7fd"], [30, "#92d2fb"], [35, "#7ba0e8"], [40, "#6d66d2"], [45, "#9c72d2"], [50, "#da90db"],
-        [55, "#ad67a6"], [60, "#ad53a5"], [65, "#ab35a2"], [70, "#9c1493"], [75, "#b40a5f"], [80, "#c80028"], [90, "#dc283c"],
-        [100, "#f05050"], [105, "#f5a05a"], [110, "#d5cd58"], [120, "#c1a53e"], [130, "#bb8725"], [140, "#ac6e16"]],
+    "wind500": {"label": "500 mb wind (about 18,000 ft): the storm track", "unit": "kt", "stops": WIND500_STOPS,
         "note": "Lines: 500 mb height every 3 dam. Barbs: wind in knots"},
     "jet200": {"label": "200 mb wind (about 39,000 ft): the jet stream", "unit": "kt", "steps": True, "stops": JET_STOPS,
         "note": "Barbs: wind in knots. Lines: 200 mb height, dam"},
@@ -216,6 +225,36 @@ LEGENDS = {
         [10, "#f1f5f9"], [25, "#cbd5e1"], [50, "#94a3b8"], [75, "#64748b"], [100, "#334155"]]},
     "wind80": {"label": "Wind at 260 ft (80 m)", "unit": "mph", "stops": WIND_STOPS},
     "wind100": {"label": "Wind at 330 ft (100 m, wind-farm hub height)", "unit": "mph", "stops": WIND_STOPS},
+    # The standard map set (std_maps): every model gets these where its free data allows.
+    "wind700": {"label": "700 mb wind (about 10,000 ft)", "unit": "kt", "stops": WIND500_STOPS,
+                "note": "Lines: 700 mb height every 3 dam. Barbs: wind in knots"},
+    "wind850": {"label": "850 mb wind (about 5,000 ft): the low-level jet", "unit": "kt", "stops": WIND500_STOPS,
+                "note": "Lines: 850 mb height every 3 dam. Barbs: wind in knots"},
+    "t500": {"label": "500 mb temperature (about 18,000 ft)", "unit": "°C", "stops": [
+        [-50, "#e9dcf5"], [-44, "#8c6bb1"], [-38, "#4a3fa8"], [-32, "#2c5bc9"], [-26, "#3d8fe0"], [-20, "#9bd6f2"],
+        [-16, "#b4e3a8"], [-12, "#5cb85c"], [-8, "#f5e050"], [-4, "#f6a838"], [0, "#d42a2a"], [4, "#7a0c3a"]],
+        "note": "Lines: 500 mb height every 6 dam. Barbs: wind in knots. -20°C and colder over storms helps hail"},
+    "t700": {"label": "700 mb temperature (about 10,000 ft)", "unit": "°C", "stops": [
+        [-30, "#e9dcf5"], [-24, "#8c6bb1"], [-18, "#4a3fa8"], [-12, "#2c5bc9"], [-6, "#3d8fe0"], [0, "#9bd6f2"],
+        [1, "#b4e3a8"], [5, "#5cb85c"], [9, "#f5e050"], [12, "#f6a838"], [15, "#d42a2a"], [20, "#7a0c3a"]],
+        "note": "Lines: 700 mb height every 3 dam. Barbs: wind in knots. 12°C and warmer is a strong cap on storms"},
+    "z500a": {"label": "500 mb height compared with normal", "unit": "dam", "stops": [
+        [-30, "#312e81"], [-24, "#1e3a8a"], [-18, "#1d4ed8"], [-12, "#3b82f6"], [-6, "#93c5fd"], [-3, "#dbeafe"],
+        [3, "#fee2e2"], [6, "#fca5a5"], [12, "#ef4444"], [18, "#b91c1c"], [24, "#7f1d1d"], [30, "#581c87"]],
+        "note": "Blue: lower than normal (troughs, often stormy or cold). Red: higher (ridges, often warm and dry). "
+                "Lines: 500 mb height, dam. Normal = 2000-2019 average from NOAA's GEFS reforecast"},
+    "t850a": {"label": "850 mb temperature compared with normal", "unit": "°C", "stops": [
+        [-20, "#312e81"], [-15, "#1e3a8a"], [-10, "#1d4ed8"], [-6, "#3b82f6"], [-3, "#93c5fd"], [-1, "#dbeafe"],
+        [1, "#fee2e2"], [3, "#fca5a5"], [6, "#ef4444"], [10, "#b91c1c"], [15, "#7f1d1d"], [20, "#581c87"]],
+        "note": "Blue: colder than normal about 5,000 ft up. Red: warmer. Lines: 850 mb height, dam. "
+                "Normal = 2000-2019 average from NOAA's GEFS reforecast"},
+    "rh2": {"label": "Relative humidity near the ground", "unit": "%", "stops": [
+        [0, "#7c2d12"], [10, "#a16207"], [20, "#ca8a04"], [30, "#e6c27a"], [40, "#f1e4c3"], [50, "#f1f5f9"],
+        [60, "#cdeccd"], [70, "#8fd694"], [80, "#3fae5a"], [90, "#1b7f3b"], [100, "#0b4d24"]],
+        "note": "Under 15% with wind is fire weather. 90% and up: fog or rain likely"},
+    **{f"rain{n}": {"label": f"Rain and melted snow, {n} hours", "unit": "in", "stops": stops}
+       for n, stops in ((3, RAIN_SHORT), (9, RAIN_SHORT), (12, RAIN_SHORT), (24, RAIN_LONG), (48, RAIN_LONG),
+                        (120, RAIN_LONG))},
 }
 
 # Picture name -> label for the map list on the page.
@@ -243,10 +282,27 @@ FIELD_NAMES = {
     "ice6": "Ice buildup, 6 hours", "sky": "Cloud cover", "wind80": "Wind at 260 ft (80 m)",
     "wind100": "Wind at 330 ft (100 m, wind farms)", "feels": "Feels like",
     "stormnear": "Chance of a storm within 25 miles, 1 hour",
+    # The standard map set (std_maps and the rain totals in render_model).
+    "h700w": "700 mb: heights and wind (10,000 ft)", "h850w": "850 mb: heights and wind (5,000 ft)",
+    "t500": "500 mb: temperature, heights and wind", "t700": "700 mb: temperature, heights and wind",
+    "z500a": "500 mb height anomaly (vs. normal)", "t850a": "850 mb temperature anomaly (vs. normal)",
+    "rh2": "Relative humidity", "tempw": "Temperature and wind", "tempwp": "Temperature, wind and pressure",
+    "deww": "Dew point and wind", "rain3": "Rain, 3 hours", "rain9": "Rain, 9 hours", "rain12": "Rain, 12 hours",
+    "rain24": "Rain, 24 hours", "rain48": "Rain, 48 hours", "rain120": "Rain, 5 days (120 hours)",
 }
+# Names that read better with the full set next to them (precip and NBM's rain6 are both
+# the 6-hour total, so switching between them keeps the map).
+FIELD_NAMES.update({
+    "h200": "200 mb: heights and wind", "h300": "300 mb: heights and wind",
+    "jet300": "300 mb: heights and wind", "gust": "10 m wind gusts",
+    "precip": "Rain, 6 hours", "rain6": "Rain, 6 hours", "qpf": "Rain, total since the run started",
+    "h850": "850 mb: temperature, heights and wind", "feels": "Wind chill and heat index (feels like)",
+    "mslp": "Wind and sea-level pressure", "radar": "Computer radar (composite reflectivity)",
+})
 # Legend used by each picture.
 FIELD_LEGEND = {"precip": "precip", "storms40": "prob", "rotation": "prob", "heavy": "prob",
                 "h200": "jet200", "h300": "jet300", "h500": "vort", "h500w": "wind500", "h700": "rh700", "h850": "t850",
+                "h700w": "wind700", "h850w": "wind850", "tempw": "temp", "tempwp": "temp", "deww": "dew",
                 "jet300": "jet300d", "shear": "shear5",
                 **{k: "prob" for k in ("rain24half", "rain24one", "freeze", "wind25", "pfrzra", "wind34", "fog")},
                 "pop6": "chance", "tstm": "chance", "stormnear": "chance", "spread500": "spread", "ice6": "ice", "feels": "temp"}
@@ -261,8 +317,11 @@ FADE = {"temp": None, "precip": (0.005, 0.02), "wind": (5, 15), "upper": (66, 70
         "shear1": (8, 14), "shear5": (15, 25),
         "chance": (5, 12), "spread": (5, 12), "smoke": (3, 8), "ptype": (0.5, 0.6), "snow6": (0.05, 0.2),
         "ice": (0.005, 0.01), "sky": (5, 30), "wind80": (5, 15), "wind100": (5, 15),
-        # Changes: see-through near zero, either way.
-        "t3h": ("abs", 1, 3), "td3h": ("abs", 1, 3), "cape3h": ("abs", 100, 300)}
+        "wind700": (15, 22), "wind850": (15, 22), "t500": None, "t700": None, "rh2": None,
+        **{f"rain{n}": (0.005, 0.02) for n in (3, 9, 12, 24, 48, 120)},
+        # Changes and anomalies: see-through near zero, either way.
+        "t3h": ("abs", 1, 3), "td3h": ("abs", 1, 3), "cape3h": ("abs", 100, 300),
+        "z500a": ("abs", 1.5, 3), "t850a": ("abs", 0.5, 1)}
 
 
 # Color bands, like the filled maps on NOAA and most weather sites: every value
@@ -271,6 +330,8 @@ FADE = {"temp": None, "precip": (0.005, 0.02), "wind": (5, 15), "upper": (66, 70
 # stop (rain 0.1, 0.25, 0.5 inch ...).
 BANDS = {
     "temp": 2, "dew": 2, "t850": 1, "t3h": 1, "td3h": 1,
+    "t500": 1, "t700": 1, "z500a": 3, "t850a": 1, "rh2": 5, "wind700": 5, "wind850": 5,
+    **{f"rain{n}": "stops" for n in (3, 9, 12, 24, 48, 120)},
     "wind": 5, "gust": 5, "wind80": 5, "wind100": 5, "upper": "stops", "jet200": "stops", "jet250": "stops", "jet300": "stops",
     "jet300d": "stops", "wind500": 5, "shear1": 5, "shear5": 5, "shear6": 5,
     "cape": 250, "mlcape": 250, "cape3h": 250, "cin": 25, "srh1": 25, "lapse": 0.25, "pwat": 0.1,
@@ -581,7 +642,7 @@ def unpack_parts(raw, spans):
                     for _ in range(part):
                         if gid is not None:
                             eccodes.codes_release(gid)
-                        gid = eccodes.codes_grib_new_from_file(f)
+                        gid = eccodes.codes_grib_new_from_file(getattr(f, "file", f))
                     raw[name] = eccodes.codes_get_message(gid)
                     eccodes.codes_release(gid)
             finally:
@@ -611,6 +672,10 @@ GFS_WANT = {
     "crain": "CRAIN:surface:", "csnow": "CSNOW:surface:", "cicep": "CICEP:surface:", "cfrzr": "CFRZR:surface:",
     # How hard it's falling right then (shades the type map) and the 1000 mb height for thickness.
     "prate": "PRATE:surface:", "z1000": "HGT:1000 mb:",
+    # The standard map set (see std_maps): 500 and 700 mb temperature, humidity at 2 m,
+    # computer radar, water in the air and cloud cover (the map-time values, listed first).
+    "t500": "TMP:500 mb:", "t700": "TMP:700 mb:", "rh2": "RH:2 m above ground:", "refc": "REFC:entire atmosphere:",
+    "pwat": "PWAT:entire atmosphere (considered as a single layer):", "tcc": "TCDC:entire atmosphere:",
 }
 
 
@@ -664,8 +729,40 @@ def gfs_fields(run, h):
         "snow": gfs_snow_total(run, h) if h >= 6 else None,
         "ptype": ptype_from(g) if h > 0 else None,
         **rate_thick(g, "prate"),
+        **std_fields(g),
+        "refc": g.get("refc"),
     }
     return out
+
+
+def std_fields(g):
+    """The extra fields behind the standard map set, in map units, from raw grids
+    (K, %, kg/m2) on the map pixels: 500/700 mb temperature (C), 2 m humidity (%),
+    water in the air (in) and cloud cover (%). Missing ones are left out."""
+    out = {}
+    for p in (500, 700):
+        if f"t{p}" in g:
+            out[f"t{p}"] = g[f"t{p}"] - 273.15
+    if "rh2" in g:
+        out["rh2"] = np.clip(g["rh2"], 0, 100)
+    elif "t2" in g and "d2" in g:
+        out["rh2"] = rh_from(g["t2"], g["d2"])
+    if "pwat" in g:
+        out["pwat"] = g["pwat"] / 25.4  # kg/m2 = mm -> in
+    if "tcc" in g:
+        # ECMWF gives cloud cover as 0-1, NOAA as percent.
+        out["sky"] = np.clip(g["tcc"] * (100 if np.nanmax(g["tcc"]) <= 1.01 else 1), 0, 100)
+    return out
+
+
+def gfs_tpt(run, h):
+    """GFS rain and melted snow since the run started (inches) at any hour it has a file for
+    (hourly to 120, every 3 hours after), for the 3- and 9-hour totals between the drawn hours."""
+    if h <= 0:
+        return np.zeros((area("na").height, area("na").width), np.float32)
+    want = {"tpt": lambda v, lv, f, r: v == "APCP" and lv == "surface" and f in (f"0-{h} hour acc fcst", f"0-{h // 24} day acc fcst")}
+    spans = idx_spans(get(gfs_url(run, h) + ".idx").decode(), want)
+    return decode(ranges_get(gfs_url(run, h), spans)["tpt"]).sample(area("na")) / 25.4
 
 
 def rate_thick(g, rate_key):
@@ -762,7 +859,9 @@ EC_WANT = {("2t", None): "t2", ("msl", None): "msl", ("10u", None): "u10", ("10v
            # The rain/snow rate right now: ECMWF gives a type even where almost nothing falls.
            ("tprate", None): "tprate",
            ("u", "700"): "u700", ("v", "700"): "v700", ("u", "850"): "u850", ("v", "850"): "v850",
-           ("gh", "1000"): "z1000"}
+           ("gh", "1000"): "z1000",
+           # The standard map set: 500/700 mb temperature, water in the air, cloud cover.
+           ("t", "500"): "t500", ("t", "700"): "t700", ("tcwv", None): "pwat", ("tcc", None): "tcc"}
 # ECMWF precipitation type codes -> our 1 rain, 2 snow, 3 sleet or mix, 4 freezing rain.
 EC_PTYPE = {1: 1, 5: 2, 6: 2, 7: 3, 8: 3, 3: 4, 12: 4}
 
@@ -815,7 +914,7 @@ _ec_tp = {}
 
 def ec_tp(run, h, src="ifs"):
     """Total precipitation since the start of the run (inches)."""
-    if h == 0:
+    if h == 0 or (src == "ifs" and h > 144 and h % 6):
         return None
     key = (src, run, h)
     if key not in _ec_tp:
@@ -867,6 +966,7 @@ def ec_fields(run, h):
         "w100": np.hypot(g["u100"], g["v100"]) * 2.23694 if "u100" in g and "v100" in g else None,
         **rate_thick(g, "tprate"),
         **surface_wind(g),
+        **std_fields(g),
         # ECMWF gives relative vorticity; add the Earth's spin to match GFS's absolute vorticity.
         **upper_air(g, lambda: (g["vo500"] + coriolis(area("na"))) * 1e5),
     }
@@ -934,6 +1034,7 @@ def hrrr_fields(run, h):
         "pwat": lambda v, lv, f, r: v == "PWAT" and lv.startswith("entire atmosphere"),
         "sh1u": lambda v, lv, f, r: v == "VUCSH" and lv == "0-1000 m above ground",
         "sh1v": lambda v, lv, f, r: v == "VVCSH" and lv == "0-1000 m above ground",
+        **STD_WANT,
         # Upper air: the jet stream and the 500, 700 and 850 mb maps.
         **{f"{c}{p}": (lambda c, p: lambda v, lv, f, r: v == {"u": "UGRD", "v": "VGRD"}[c] and lv == f"{p} mb")(c, p)
            for c in "uv" for p in (250, 300, 500, 700, 850)},
@@ -951,7 +1052,10 @@ def hrrr_fields(run, h):
     # The 250 and 300 mb heights for the jet stream maps are only in the pressure-level file.
     try:
         purl = snd_url("hrrr", run, h)
-        zs = {f"z{p}": (lambda lvl: lambda v, lv, f, r: v == "HGT" and lv == lvl)(f"{p} mb") for p in (250, 300)}
+        zs = {f"z{p}": (lambda lvl: lambda v, lv, f, r: v == "HGT" and lv == lvl)(f"{p} mb") for p in (200, 250, 300)}
+        # 200 mb wind too (the 2-D file stops at 250 mb).
+        zs.update({f"{c}200": (lambda var: lambda v, lv, f, r: v == var and lv == "200 mb")(var)
+                   for c, var in (("u", "UGRD"), ("v", "VGRD"))})
         raw.update(ranges_get(purl, idx_spans(get(purl + ".idx").decode(), zs)))
     except Exception as e:  # noqa: BLE001  the jet maps just go without height lines
         print(f"  hrrr +{h}h 250/300 mb heights not available: {e!r}", flush=True)
@@ -965,10 +1069,10 @@ def hrrr_fields(run, h):
         pts = {"w10": np.hypot(at["u10"], at["v10"]) * 2.23694, "w80": np.hypot(at["u80"], at["v80"]) * 2.23694,
                "gust": at["gust"] * 2.23694}
     winds = {}
-    for a, b in (("u10", "v10"), ("shu", "shv"), ("sh1u", "sh1v"), *((f"u{p}", f"v{p}") for p in (250, 300, 500, 700, 850))):
+    for a, b in (("u10", "v10"), ("shu", "shv"), ("sh1u", "sh1v"), *((f"u{p}", f"v{p}") for p in (200, 250, 300, 500, 700, 850))):
         if a in grids and b in grids:
             winds[a] = earth_wind(grids[a], grids[b], ar)
-    skip = {"u80", "v80", "u10", "v10", "sh1u", "sh1v", *(f"{c}{p}" for c in "uv" for p in (250, 300, 500, 700, 850))}
+    skip = {"u80", "v80", "u10", "v10", "sh1u", "sh1v", *(f"{c}{p}" for c in "uv" for p in (200, 250, 300, 500, 700, 850))}
     g = {k: v.sample(ar) for k, v in grids.items() if k not in skip}
     del grids
     before = hrrr_before(run, h)
@@ -998,8 +1102,18 @@ def hrrr_fields(run, h):
         "z850": g["z850"] / 10 if "z850" in g else None, "t850": g["t850"] - 273.15 if "t850" in g else None,
         "rh700": rh_from(g["t700"], g["d700"]) if "t700" in g and "d700" in g else None,
         "z250": g["z250"] / 10 if "z250" in g else None, "z300": g["z300"] / 10 if "z300" in g else None,
+        "z200": g["z200"] / 10 if "z200" in g else None,
         **rate_thick(g, None),
+        **std_fields(g),
     }
+
+
+# Humidity at 2 m and cloud cover for the standard map set (HRRR and RRFS; the map-time
+# cloud cover, not the hour's average).
+STD_WANT = {
+    "rh2": lambda v, lv, f, r: v == "RH" and lv == "2 m above ground",
+    "tcc": lambda v, lv, f, r: v == "TCDC" and lv.startswith("entire atmosphere") and "ave" not in f,
+}
 
 
 def rh_from(t_k, td_k):
@@ -1144,8 +1258,8 @@ def refs_fields(run, h):
             "tp1": lambda v, lv, f, r: v == "APCP" and f == f"{w1} acc fcst",
         },
         "mean": {
-            "t2": lambda v, lv, f, r: v == "TMP" and lv == "2 m above ground",
-            "msl": lambda v, lv, f, r: v == "MSLET" and lv == "mean sea level",
+            **standard_want(h),
+            "tp_step": step_match(h, 1),
         },
         "prob": {
             "p40": lambda v, lv, f, r: v == "REFC" and prob_over(r, 40),
@@ -1164,8 +1278,8 @@ def refs_fields(run, h):
     for product, want in parts.items():
         url = refs_url(run, h, product)
         spans = idx_spans(get(url + ".idx").decode(), want)
-        for k, v in ranges_get(url, spans).items():
-            g[k] = decode(v).sample(ar)
+        raw = unpack_parts(ranges_get(url, spans), spans)
+        g.update(sampled({k: decode(v) for k, v in raw.items()}, ar))
 
     def pct(a):
         if a is None:
@@ -1174,6 +1288,7 @@ def refs_fields(run, h):
     return {
         "refc": g.get("refc"), "tp1": g["tp1"] / 25.4 if "tp1" in g else None, "t2": k_to_f(g["t2"]),
         "msl": g["msl"] / 100 if "msl" in g else None,
+        **standard_units(g),
         **{k: pct(g.get(k)) for k in ("p40", "puh", "prain", "pfreeze", "pfrzra", "pwind", "pfog")},
     }
 
@@ -1231,15 +1346,16 @@ def rrfs_fields(run, h):
         "sh1v": lambda v, lv, f, r: v == "VVCSH" and lv == "0-1000 m above ground",
         "lcl": lambda v, lv, f, r: v == "HGT" and lv == "level of adiabatic condensation from sfc",
         "pwat": lambda v, lv, f, r: v == "PWAT" and lv.startswith("entire atmosphere"),
+        **STD_WANT,
     }
     spans = idx_spans(get(rrfs_url(run, h) + ".idx").decode(), want)
     raw = ranges_get(rrfs_url(run, h), spans)
-    # The jet stream and the 500, 700 and 850 mb maps come from the pressure-level file
+    # The jet stream and the 200, 500, 700 and 850 mb maps come from the pressure-level file
     # (the 2-D file the other maps use has no upper air; that is why RRFS had no jet map).
     upper = {
         **{f"{c}{p}": (lambda var, lvl: lambda v, lv, f, r: v == var and lv == lvl)({"u": "UGRD", "v": "VGRD"}[c], f"{p} mb")
-           for c in "uv" for p in (250, 300, 500, 700, 850)},
-        **{f"z{p}": (lambda lvl: lambda v, lv, f, r: v == "HGT" and lv == lvl)(f"{p} mb") for p in (250, 300, 500, 700, 850, 1000)},
+           for c in "uv" for p in (200, 250, 300, 500, 700, 850)},
+        **{f"z{p}": (lambda lvl: lambda v, lv, f, r: v == "HGT" and lv == lvl)(f"{p} mb") for p in (200, 250, 300, 500, 700, 850, 1000)},
         "t500": lambda v, lv, f, r: v == "TMP" and lv == "500 mb",
         "t700": lambda v, lv, f, r: v == "TMP" and lv == "700 mb",
         "d700": lambda v, lv, f, r: v == "DPT" and lv == "700 mb",
@@ -1253,7 +1369,7 @@ def rrfs_fields(run, h):
     ar = area("conus")
     grids = {k: decode(v) for k, v in raw.items()}
     winds = {}
-    for a, b in (("u10", "v10"), ("shu", "shv"), ("sh1u", "sh1v"), *((f"u{p}", f"v{p}") for p in (250, 300, 500, 700, 850))):
+    for a, b in (("u10", "v10"), ("shu", "shv"), ("sh1u", "sh1v"), *((f"u{p}", f"v{p}") for p in (200, 250, 300, 500, 700, 850))):
         if a in grids and b in grids:
             u, v = earth_wind(grids.pop(a), grids.pop(b), ar)
             winds[a] = (u * KT, v * KT)
@@ -1285,7 +1401,9 @@ def rrfs_fields(run, h):
         "z850": g["z850"] / 10 if "z850" in g else None, "t850": g["t850"] - 273.15 if "t850" in g else None,
         "rh700": rh_from(g["t700"], g["d700"]) if "t700" in g and "d700" in g else None,
         "z250": g["z250"] / 10 if "z250" in g else None, "z300": g["z300"] / 10 if "z300" in g else None,
+        "z200": g["z200"] / 10 if "z200" in g else None,
         **rate_thick(g, None),
+        **std_fields(g),
     }
 
 
@@ -1575,7 +1693,9 @@ _gefs_runs = {}
 
 
 def gefs_fields(run, h):
-    return _gefs_runs.setdefault(run, GefsRun(run)).fields(h)
+    out = _gefs_runs.setdefault(run, GefsRun(run)).fields(h)
+    out.update(mean_fields(gefs_url(run, h, "geavg"), h))
+    return out
 
 
 # NBM: the National Blend of Models, the starting point for the National Weather
@@ -1593,6 +1713,11 @@ def nbm_fields(run, h):
         "t2": lambda v, lv, f, r: v == "TMP" and lv == "2 m above ground" and f == now and r == "",
         "gust": lambda v, lv, f, r: v == "GUST" and lv == "10 m above ground" and f == now and r == "",
         "sky": lambda v, lv, f, r: v == "TCDC" and lv == "surface" and f == now and r == "",
+        "d2": lambda v, lv, f, r: v == "DPT" and lv == "2 m above ground" and f == now and not r,
+        "rh2": lambda v, lv, f, r: v == "RH" and lv == "2 m above ground" and f == now and not r,
+        "pwat": lambda v, lv, f, r: v == "PWAT" and lv.startswith("entire atmosphere") and f == now and not r,
+        "speed": lambda v, lv, f, r: v == "WIND" and lv == "10 m above ground" and f == now and not r,
+        "dir": lambda v, lv, f, r: v == "WDIR" and lv == "10 m above ground" and f == now and not r,
         "w80": lambda v, lv, f, r: v == "WIND" and lv == "80 m above ground" and f == now and r == "",
         "tp6": lambda v, lv, f, r: v == "APCP" and lv == "surface" and f == w6 and r == "",
         "pop6": lambda v, lv, f, r: v == "APCP" and lv == "surface" and f == w6 and r.startswith("prob >0.254"),
@@ -1603,9 +1728,21 @@ def nbm_fields(run, h):
     spans = idx_spans(get(nbm_url(run, h) + ".idx").decode(), want)
     raw = ranges_get(nbm_url(run, h), spans)
     ar = area("conus")
+    # Interpolate vector components so that 359 and 1 degrees average to north.
+    if "speed" in raw and "dir" in raw:
+        speed, direction = decode(raw.pop("speed")), decode(raw.pop("dir"))
+        angle = np.radians(direction.values)
+        speed.values, direction.values = -speed.values * np.sin(angle), -speed.values * np.cos(angle)
+        u, v = speed.sample(ar), direction.sample(ar)
+    else:
+        u = v = None
     g = {k: decode(v).sample(ar) for k, v in raw.items()}
+    if u is not None:
+        g.update(u10=u, v10=v)
     mph = lambda k: g[k] * 2.23694 if k in g else None  # noqa: E731
     return {
+        **standard_units(g),
+        "step_inches": g["tp6"] / 25.4 if "tp6" in g else None,
         "t2": k_to_f(g["t2"]), "gust": mph("gust"), "w80": mph("w80"), "sky": g.get("sky"),
         "tp6": g["tp6"] / 25.4 if "tp6" in g else None, "pop6": g.get("pop6"), "tstm": g.get("tstm"),
         "snow6": g["snow6"] * 39.37 if "snow6" in g else None,  # m -> in
@@ -1635,7 +1772,7 @@ AI_MAPS = ["temp", "precip", "wind", "upper", "dew", "qpf", "mslp", "wind100", "
            "h700", "h850"]
 # Upper-air levels read from the AI models (both publish these 13 standard levels).
 AI_LEVELS = {"z": (200, 250, 300, 500, 700, 850), "u": (200, 250, 300, 500, 700, 850), "v": (200, 250, 300, 500, 700, 850),
-             "t": (700, 850), "q": (700,)}
+             "t": (500, 700, 850), "q": (300, 400, 500, 600, 700, 850, 925, 1000)}
 
 
 def rh_from_q(q, t_k, p_mb):
@@ -1662,6 +1799,7 @@ def aigfs_fields(run, h):
         "v100": lambda v, lv, f, r: v == "VGRD" and lv == "100 m above ground",
         "tp6": lambda v, lv, f, r: h >= 6 and v == "APCP" and f == f"{hour_window(h, 6)} acc fcst",
         "tpt": lambda v, lv, f, r: h >= 6 and v == "APCP" and f in total,
+        "ps": lambda v, lv, f, r: v == "PRES" and lv == "surface",
     }
     # Heights, wind, temperature and moisture at the upper-air levels (same maps as the GFS).
     names = {"z": "HGT", "u": "UGRD", "v": "VGRD", "t": "TMP", "q": "SPFH"}
@@ -1679,6 +1817,8 @@ def aigfs_fields(run, h):
 
 AIFS_WANT = {("2t", None): "t2", ("2d", None): "d2", ("msl", None): "msl", ("10u", None): "u10", ("10v", None): "v10",
              ("100u", None): "u100", ("100v", None): "v100", ("sf", None): "sf",
+             # Cloud cover and the total water in the air (vapor plus cloud water and ice).
+             ("tcc", None): "tcc", ("tcw", None): "pwat",
              **{({"z": "gh"}.get(k, k), str(p)): f"{k}{p}" for k in AI_LEVELS for p in AI_LEVELS[k]}}
 
 
@@ -1706,7 +1846,24 @@ def ai_out(g, tp6, qpf):
         g["rh700"] = rh_from_q(g["q700"], g["t700"], 700)
     ar = area("na")
     out.update(upper_air(g, lambda: (kinematics(g["u500"], g["v500"], ar)[1] + coriolis(ar)) * 1e5))
+    if "pwat" not in g and "ps" in g:
+        g["pwat"] = pwat_from_q(g, g["ps"] / 100)
+    out.update(std_fields(g))
     return out
+
+
+def pwat_from_q(g, ps_mb):
+    """Water in the air (kg/m2 = mm) added up from the humidity at the pressure levels
+    (NOAA's AIGFS has no total of its own): 1/g times the sum of q dp from the ground up
+    to 300 mb, leaving out the part of each layer under the ground. Above 300 mb there
+    is almost no water."""
+    levels = sorted((p for p in AI_LEVELS["q"] if f"q{p}" in g), reverse=True)  # bottom up
+    total = np.zeros_like(ps_mb)
+    for lo, hi in zip(levels, levels[1:]):
+        dp = np.clip(np.minimum(ps_mb, lo) - hi, 0, None)  # the part of the layer above the ground
+        q_lo = np.where(ps_mb >= lo, g[f"q{lo}"], g[f"q{hi}"])  # under-ground values aren't used
+        total += (q_lo + g[f"q{hi}"]) / 2 * dp * 100 / 9.80665
+    return total
 
 
 def draw_ai(f, h):
@@ -1752,7 +1909,76 @@ def hiresw_url(kind):
     return url
 
 
-def storm_model_fields(url):
+LEVELS = (200, 300, 500, 700, 850)
+
+
+def standard_want(h):
+    """Instantaneous fields, excluding probabilities, earlier hours and layer averages."""
+    names = {("TMP", "2 m above ground"): "t2", ("DPT", "2 m above ground"): "d2",
+             ("RH", "2 m above ground"): "rh2", ("UGRD", "10 m above ground"): "u10",
+             ("VGRD", "10 m above ground"): "v10", ("GUST", "surface"): "gust",
+             ("PRMSL", "mean sea level"): "msl", ("MSLMA", "mean sea level"): "msla",
+             ("MSLET", "mean sea level"): "mslet", ("PRATE", "surface"): "prate",
+             ("HGT", "1000 mb"): "z1000"}
+    for p in LEVELS:
+        for var, key in (("HGT", "z"), ("UGRD", "u"), ("VGRD", "v"), ("TMP", "t")):
+            if key != "t" or p >= 500:
+                names[var, f"{p} mb"] = f"{key}{p}"
+
+    def now(f, r):
+        return (f == f"{h} hour fcst" or (h == 0 and f == "anl")) and (not r or "ens mean" in r)
+
+    want = {key: (lambda v, lv, f, r, pair=pair: (v, lv) == pair and now(f, r)) for pair, key in names.items()}
+    for var, key in (("PWAT", "pwat"), ("TCDC", "tcc")):
+        want[key] = lambda v, lv, f, r, var=var: v == var and lv.startswith("entire atmosphere") and now(f, r)
+    return want
+
+
+def sampled(grids, ar):
+    """Rotate vector pairs on projected grids before converting to map units."""
+    g = {}
+    for p in (10, *LEVELS):
+        u, v = f"u{p}", f"v{p}"
+        if u in grids and v in grids:
+            g[u], g[v] = earth_wind(grids.pop(u), grids.pop(v), ar)
+    g.update({k: grid.sample(ar) for k, grid in grids.items()})
+    return g
+
+
+def standard_units(g):
+    """Convert a partial set of raw SI fields independently. Never fill a missing level."""
+    out = std_fields(g)
+    for p in (10, *LEVELS):
+        if f"u{p}" in g and f"v{p}" in g:
+            out[f"b{p}"] = (g[f"u{p}"] * KT, g[f"v{p}"] * KT)
+        if f"z{p}" in g:
+            out[f"z{p}"] = g[f"z{p}"] / 10
+    if "t850" in g:
+        out["t850"] = g["t850"] - 273.15
+    if "t2" in g:
+        out["t2"] = k_to_f(g["t2"])
+    if "d2" in g:
+        out["d2"] = k_to_f(g["d2"])
+    elif "t2" in g and "rh2" in g:
+        out["d2"] = k_to_f(dew_from_rh(g["t2"] - 273.15, g["rh2"]) + 273.15)
+    if "gust" in g:
+        out["gust"] = g["gust"] * 2.23694
+    for k in ("msl", "mslet", "msla"):
+        if k in g:
+            out["msl"] = g[k] / 100
+            break
+    out.update(rate_thick(g, "prate"))
+    if "tp_step" in g:
+        out["step_inches"] = g["tp_step"] / 25.4
+    return out
+
+
+def step_match(h, step):
+    return lambda v, lv, f, r: (h >= step and v == "APCP" and lv == "surface"
+                               and f == f"{hour_window(h, step)} acc fcst" and (not r or "ens mean" in r))
+
+
+def storm_model_fields(url, step=None):
     """Common maps from a single 3 km-class storm model (NAM 3 km, HiResW). Fields a
     model doesn't have come out blank."""
     def fields(run, h):
@@ -1772,6 +1998,11 @@ def storm_model_fields(url):
             "uh": lambda v, lv, f, r: h >= 1 and v == "MXUPHL" and lv == "5000-2000 m above ground" and f == f"{win} max fcst",
             "tpt": lambda v, lv, f, r: h >= 1 and v == "APCP" and f in total,
         }
+        if step:
+            want.update(standard_want(h))
+            want.update(PTYPE_WANT)
+            want["tp_step"] = step_match(h, step)
+            del want["tpt"]  # Some runs reset their totals every 12 hours.
         u = url(run, h)
         text = get(u + ".idx").decode()
         spans = idx_spans(text, want)
@@ -1784,11 +2015,14 @@ def storm_model_fields(url):
         if "u10" in grids and "v10" in grids:
             uu, vv = earth_wind(grids.pop("u10"), grids.pop("v10"), ar)
             winds["u10"] = (uu * KT, vv * KT)
-        g = {k: v.sample(ar) for k, v in grids.items()}
+        g = sampled(grids, ar)
+        extra = standard_units(g) if step else {}
+        if step:
+            extra["ptype"] = ptype_from(g)
         return {
             "refc": g.get("refc"), "t2": k_to_f(g["t2"]) if "t2" in g else None, "d2": k_to_f(g["d2"]) if "d2" in g else None,
             "gust": g["gust"] * 2.23694 if "gust" in g else None, "msl": g["msl"] / 100 if "msl" in g else None,
-            "cape": g.get("cape"), "uh": g.get("uh"), "qpf": g["tpt"] / 25.4 if "tpt" in g else None, "winds": winds,
+            "cape": g.get("cape"), "uh": g.get("uh"), "qpf": g["tpt"] / 25.4 if "tpt" in g else None, "winds": winds, **extra,
         }
     return fields
 
@@ -2081,6 +2315,168 @@ def draw_upper(ar, f):
                                                        (smooth(f["z850"], 3), np.arange(105, 171, 3), black, 0.9, True, False)],
                         barbs=bar("b850")),
     }
+
+
+# ---- the standard map set ------------------------------------------------------
+#
+# Every model gets the same list of maps where its free data has the fields (owner's
+# list, 2026-12-16): heights and wind at 200-850 mb, temperature with heights and wind
+# at 500/700/850 mb, 500 mb height and 850 mb temperature anomalies, the surface maps
+# (temperature with wind and pressure, humidity, feels like, dew point with wind) and
+# rain totals over 3 hours to 5 days. std_maps draws whichever of these a model's own
+# draw function didn't; a map a model has no data for gets no picture and is left off
+# its list.
+
+def level_wind(f, p):
+    """Wind (u, v in knots) at a pressure level, or 10 m for p=10, from either field style."""
+    if p == 10 and f.get("u10kt") is not None:
+        return f["u10kt"], f["v10kt"]
+    w = f.get(f"b{p}")
+    return w if w is not None else (f.get("winds") or {}).get(f"u{p}")
+
+
+def feels_like(t_f, wind_mph, rh):
+    """NWS wind chill (50°F or colder with wind over 3 mph) and heat index (80°F and up,
+    the Rothfusz regression with NWS's adjustments); the temperature in between."""
+    out = np.array(t_f, dtype=float)
+    if wind_mph is not None:
+        v = np.maximum(wind_mph, 0) ** 0.16
+        wc = 35.74 + 0.6215 * t_f - 35.75 * v + 0.4275 * t_f * v
+        out = np.where((t_f <= 50) & (wind_mph > 3), np.minimum(wc, t_f), out)
+    if rh is not None:
+        t, r = t_f, rh
+        simple = 0.5 * (t + 61 + (t - 68) * 1.2 + r * 0.094)
+        hi = (-42.379 + 2.04901523 * t + 10.14333127 * r - 0.22475541 * t * r - 6.83783e-3 * t * t
+              - 5.481717e-2 * r * r + 1.22874e-3 * t * t * r + 8.5282e-4 * t * r * r - 1.99e-6 * t * t * r * r)
+        with np.errstate(invalid="ignore"):
+            dry = (r < 13) & (t >= 80) & (t <= 112)
+            hi = np.where(dry, hi - (13 - r) / 4 * np.sqrt(np.clip((17 - np.abs(t - 95)) / 17, 0, None)), hi)
+        hi = np.where((r > 85) & (t >= 80) & (t <= 87), hi + (r - 85) / 10 * (87 - t) / 5, hi)
+        hi = np.where((simple + t) / 2 >= 80, hi, simple)
+        out = np.where(t_f >= 80, np.maximum(hi, t_f), out)
+    return out
+
+
+# The normal (climatology) for the anomaly maps: clim/clim_na.npz, made once by
+# clim/build_clim.py from NOAA's GEFSv12 reforecast (2000-2019).
+CLIM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clim", "clim_na.npz")
+_clim = {}
+_clim_lock = threading.Lock()
+
+
+def clim_terms(when):
+    """The yearly (3 harmonics) and daily (1 harmonic) cycle terms; the same as clim/build_clim.py."""
+    d = (when.timetuple().tm_yday - 1 + when.hour / 24) / 365.25 * 2 * np.pi
+    hr = when.hour / 24 * 2 * np.pi
+    return np.array([1, np.cos(d), np.sin(d), np.cos(2 * d), np.sin(2 * d), np.cos(3 * d), np.sin(3 * d),
+                     np.cos(hr), np.sin(hr)])
+
+
+def clim_at(ar, when):
+    """Normal 500 mb height (dam) and 850 mb temperature (C) on a map's pixels at a valid time, or None."""
+    key = (ar.width, ar.height, when)
+    with _clim_lock:
+        if "data" not in _clim:
+            _clim["data"] = dict(np.load(CLIM_FILE)) if os.path.exists(CLIM_FILE) else None
+        c = _clim["data"]
+        if c is None:
+            return None
+        if key not in _clim:
+            x = clim_terms(when)
+            rows = (ar.lats - float(c["south"])) / float(c["step"])
+            cols = (ar.lons - float(c["west"])) / float(c["step"])
+            rr, cc = np.meshgrid(rows, cols, indexing="ij")
+            z = map_coordinates(np.tensordot(x, c["z500"], 1), [rr, cc], order=1, mode="nearest") / 10
+            t = map_coordinates(np.tensordot(x, c["t850"], 1), [rr, cc], order=1, mode="nearest") - 273.15
+            # A full 16-day run does not need every previous normal in memory.
+            if len(_clim) > 8:
+                del _clim[next(k for k in _clim if k != "data")]
+            _clim[key] = (z.astype(np.float32), t.astype(np.float32))
+        return _clim[key]
+
+
+Z200_LEVELS = np.arange(1080, 1290, 12)
+Z500_LINES, Z700_LINES, Z850_LINES = np.arange(480, 612, 6), np.arange(240, 336, 3), np.arange(105, 171, 3)
+
+
+def std_maps(ar, f, valid, want, storm=False):
+    """The standard maps in `want` that can be drawn from a model's fields (see above)."""
+    n = 10 if storm else 3  # 3 km storm models get smoother height lines
+    black, gray = "#111827", "#374151"
+    out = {}
+    z = {p: f.get(f"z{p}") for p in (200, 300, 500, 700, 850)}
+    w = {p: level_wind(f, p) for p in (10, *z)}
+
+    def barbs(p, gap=BARB_GAP, color=black):
+        return (*w[p], gap, color) if w[p] is not None else None
+
+    if "h200" in want and z[200] is not None and w[200] is not None:
+        out["h200"] = jet_map(ar, *w[200], "jet200", z[200], Z200_LEVELS, n=n)
+    if "h300" in want and z[300] is not None and w[300] is not None:
+        out["h300"] = jet_map(ar, *w[300], "jet300", z[300], Z300_LEVELS, n=n)
+    if "h500w" in want and z[500] is not None and w[500] is not None:
+        out["h500w"] = h500w_pic(ar, {"w500": np.hypot(*w[500]), "b500": w[500], "z500": z[500]}, n=n)
+    if "h850" in want and f.get("t850") is not None and z[850] is not None and w[850] is not None:
+        out["h850"] = picture(ar, colorize(f["t850"], "t850"),
+                              [(smooth(f["t850"], 3), [0], "#1d4ed8", 1.6, False, True),
+                               (smooth(z[850], n), Z850_LINES, black, 0.9, True, False)], barbs=barbs(850))
+    for p, lines, legend in ((700, Z700_LINES, "wind700"), (850, Z850_LINES, "wind850")):
+        if f"h{p}w" in want and z[p] is not None and w[p] is not None:
+            speed = np.hypot(*w[p])
+            out[f"h{p}w"] = picture(ar, colorize(smooth(speed, 2) if storm else speed, legend),
+                                    [(smooth(z[p], n), lines, black, 0.8, True, False)], barbs=barbs(p, H500_BARB_GAP, gray))
+    for p, lines in ((500, Z500_LINES), (700, Z700_LINES)):
+        t = f.get(f"t{p}")
+        if f"t{p}" in want and t is not None and z[p] is not None and w[p] is not None:
+            out[f"t{p}"] = picture(ar, colorize(t, f"t{p}"), [(smooth(z[p], n), lines, black, 0.9, True, False)], barbs=barbs(p))
+    if ("z500a" in want or "t850a" in want) and valid is not None:
+        normal = clim_at(ar, valid)
+        if normal is not None:
+            if "z500a" in want and z[500] is not None:
+                out["z500a"] = picture(ar, colorize(smooth(z[500] - normal[0], 2), "z500a"),
+                                       [(smooth(z[500], n), Z500_LINES, black, 0.9, True, False)])
+            if "t850a" in want and f.get("t850") is not None:
+                # 3 km models are speckled where 850 mb is under the mountains: smooth those more.
+                anom = smooth(f["t850"] - normal[1], 6 if storm else 2)
+                lines = [(smooth(z[850], n), Z850_LINES, black, 0.8, True, False)] if z[850] is not None else None
+                out["t850a"] = picture(ar, colorize(anom, "t850a"), lines)
+    t2, d2 = f.get("t2"), f.get("d2")
+    if "temp" in want and t2 is not None:
+        out["temp"] = temp_pic(ar, t2)
+    if "dew" in want and d2 is not None:
+        out["dew"] = picture(ar, colorize(d2, "dew"))
+    if "gust" in want and f.get("gust") is not None:
+        out["gust"] = picture(ar, colorize(f["gust"], "gust"))
+    if "ptype" in want and f.get("ptype") is not None:
+        out["ptype"] = ptype_pic(ar, f["ptype"], f.get("prate"), f.get("msl"), f.get("thick"))
+    if "qpf" in want and f.get("qpf") is not None:
+        out["qpf"] = picture(ar, colorize(f["qpf"], "qpf"))
+    if "rh2" in want and f.get("rh2") is not None:
+        out["rh2"] = picture(ar, colorize(f["rh2"], "rh2"))
+    freeze = [(smooth(t2, 3), [32], "#1d4ed8", 1.4, False, True)] if t2 is not None else []
+    if "tempw" in want and t2 is not None and w[10] is not None:
+        out["tempw"] = picture(ar, colorize(t2, "temp"), freeze, barbs=barbs(10))
+    if "tempwp" in want and t2 is not None and w[10] is not None and f.get("msl") is not None:
+        s = smooth(f["msl"], 35 if storm else 13)
+        out["tempwp"] = picture(ar, colorize(t2, "temp"), freeze + [(s, MSL_LEVELS, black, 1.1, True, False)],
+                                barbs=barbs(10, MSLP_BARB_GAP, gray), centers=pressure_centers(s))
+    if "feels" in want and t2 is not None and f.get("rh2") is not None and (w[10] is not None or f.get("w10") is not None):
+        mph = np.hypot(*w[10]) * 1.15078 if w[10] is not None else f.get("w10")
+        out["feels"] = picture(ar, colorize(feels_like(t2, mph, f.get("rh2")), "temp"), freeze)
+    if "deww" in want and d2 is not None and w[10] is not None:
+        out["deww"] = picture(ar, colorize(d2, "dew"), barbs=barbs(10))
+    if "radar" in want and f.get("refc") is not None:
+        out["radar"] = radar_pic(ar, f["refc"], f.get("ptype"))
+    for k, legend in (("sky", "sky"), ("pwat", "pwat")):
+        if k in want and f.get(k) is not None:
+            out[k] = picture(ar, colorize(f[k], legend))
+    if "mslp" in want and f.get("msl") is not None and w[10] is not None:
+        out["mslp"] = mslp_pic(ar, f["msl"], *w[10], 16 if storm else 6)
+    return out
+
+
+# Rain totals over a window (key -> hours), from the run totals: hour h minus hour h-N.
+RAIN_WINDOWS = {"rain3": 3, "precip": 6, "rain9": 9, "rain12": 12, "rain24": 24, "rain48": 48, "rain120": 120}
 
 
 def draw_hrrr(f, h):
@@ -2491,16 +2887,33 @@ HRRR_MESO = ["mlcape", "cin", "shear6", "shear1", "srh1", "lapse", "pwat", "stp"
 # The storm models (HRRR and RRFS) share one list of maps, and the big global models
 # (GFS, ECMWF and the two AI models) share another, so switching models keeps the
 # same maps wherever the free data has them.
-STORM_FULL = ["radar", "ptype", "temp", "rain1", "gust", "uh", "dew", "cape", "qpf", "snow", "hail", "ltng", "smoke", "h500w"] + HRRR_MESO
-GLOBAL_FULL = FIELDS + ["ptype", "dew", "cape", "qpf", "snow", "gust", "wind100", "mslp", "shear"] + UPPER_MAPS
+# The standard set every main model tries to have (owner's list, 2026-12-16; std_maps and
+# rain_windows draw what a model's own draw function doesn't). Maps a model's free data
+# can't make get no pictures and are left off that model's list.
+STD_SET = ["h200", "h300", "h500w", "h700w", "h850w", "t500", "t700", "h850", "z500a", "t850a",
+           "gust", "rh2", "temp", "tempw", "tempwp", "feels", "dew", "deww", "mslp",
+           "ptype", "rain3", "precip", "rain9", "rain12", "rain24", "rain48", "rain120", "qpf", "sky", "pwat", "radar"]
+STORM_FULL = ["radar", "ptype", "temp", "rain1", "gust", "uh", "dew", "cape", "qpf", "snow", "hail", "ltng", "smoke", "h500w"] + HRRR_MESO + [k for k in STD_SET if k != "h300"]  # jet300 already shows this level
+GLOBAL_FULL = FIELDS + ["ptype", "dew", "cape", "qpf", "snow", "gust", "wind100", "mslp", "shear"] + UPPER_MAPS + STD_SET
 
 # One order for every model's map list (the first is the one a model opens on: what's
 # falling with pressure and thickness lines, the main map on Pivotal Weather too).
-MAP_ORDER = ["ptype", "temp", "feels", "dew", "radar", "precip", "rain1", "rain6", "qpf", "snow", "snow6", "ice6", "pop6", "tstm",
-             "wind", "gust", "wind80", "wind100", "sky", "mslp", "t3h", "td3h", "cape", "mlcape", "cin", "cape3h", "shear",
-             "shear6", "shear1", "srh1", "lapse", "pwat", "stp", "scp", "uh", "hail", "ltng", "smoke",
-             "upper", "jet250", "h200", "h300", "jet300", "h500w", "h500", "h700", "h850",
-             "stormnear", "storms40", "rotation", "heavy", "rain24half", "rain24one", "freeze", "pfrzra", "wind25", "wind34", "fog", "spread500"]
+# The list is grouped (the website and app show the groups as sections of the map menu).
+MAP_GROUPS = [
+    ("Rain and snow", ["ptype", "radar", "rain1", "rain3", "precip", "rain6", "rain9", "rain12", "rain24", "rain48", "rain120",
+                       "qpf", "snow", "snow6", "ice6", "pop6", "tstm", "sky", "pwat"]),
+    ("Surface", ["temp", "tempw", "tempwp", "feels", "rh2", "dew", "deww", "wind", "gust", "wind80", "wind100", "mslp",
+                 "t3h", "td3h", "smoke"]),
+    ("Storms", ["cape", "mlcape", "cin", "cape3h", "shear", "shear6", "shear1", "srh1", "lapse", "stp", "scp", "uh", "hail",
+                "ltng"]),
+    ("Upper air", ["upper", "jet250", "h200", "h300", "jet300", "h500w", "h500", "t500", "h700w", "h700", "t700", "h850w",
+                   "h850"]),
+    ("Anomalies", ["z500a", "t850a"]),
+    ("Chances", ["stormnear", "storms40", "rotation", "heavy", "rain24half", "rain24one", "freeze", "pfrzra", "wind25",
+                 "wind34", "fog", "spread500"]),
+]
+MAP_ORDER = [k for _, keys in MAP_GROUPS for k in keys]
+FIELD_GROUPS = {k: label for label, keys in MAP_GROUPS for k in keys}
 
 
 def ordered(maps):
@@ -2528,16 +2941,25 @@ def aigefs_url(run, h):
             f"aigefs.t{run[8:]}z.sfc.avg.f{h:03d}.grib2")
 
 
-def surface_fields(url, h):
-    # Only read the published ensemble means. Never substitute a single member.
-    want = {"t": ("TMP", "2 m above ground"), "u": ("UGRD", "10 m above ground"),
-            "v": ("VGRD", "10 m above ground"), "p": ("PRMSL", "mean sea level")}
-    spans = idx_spans(get(url + ".idx").decode(), {
-        k: lambda v, lv, f, r, pair=pair: (v, lv) == pair and "ens mean" in r for k, pair in want.items()})
+def mean_fields(url, h):
+    """NOAA ensemble means only. Use the companion pressure file for AIGEFS."""
+    want = standard_want(h)
+    want["tp_step"] = step_match(h, 6)
+    want["tcc"] = lambda v, lv, f, r: v == "TCDC" and lv.startswith("entire atmosphere")
     ar = area("na")
-    g = {k: decode(v).sample(ar) for k, v in ranges_get(url, spans).items()}
-    return {"temp": k_to_f(g["t"]), "wind": np.hypot(g["u"], g["v"]) * 2.23694,
-            "pressure": (g["p"] / 100, g["u"] * KT, g["v"] * KT)}
+    g = {}
+    for source in dict.fromkeys([url, url.replace(".sfc.", ".pres.")]):
+        spans = idx_spans(get(source + ".idx").decode(), {
+            k: (lambda v, lv, f, r, test=test: r == "ens mean" and test(v, lv, f, r)) for k, test in want.items()})
+        raw = unpack_parts(ranges_get(source, spans), spans)
+        g.update(sampled({k: decode(v) for k, v in raw.items()}, ar))
+    return standard_units(g)
+
+
+def surface_fields(url, h):
+    out = mean_fields(url, h)
+    u, v = out["b10"]
+    return {**out, "temp": out["t2"], "wind": np.hypot(u, v) * 1.15078, "pressure": (out["msl"], u, v)}
 
 
 def draw_surface(f, h):
@@ -2618,7 +3040,28 @@ def icon_fields(run, h):
         tree = cKDTree(xyz(lat[cells], lon[cells]))
         pixels = xyz(*np.meshgrid(np.radians(ar.lats), np.radians(ar.lons), indexing="ij"))
         _icon_index[run] = cells[tree.query(pixels)[1]]
-    return {"temp": k_to_f(grib_values(get(icon_url(run, h)))[_icon_index[run]])}
+    index = _icon_index[run]
+    fields = {"t2": "T_2M", "d2": "TD_2M", "u10": "U_10M", "v10": "V_10M", "msl": "PMSL",
+              "tcc": "CLCT", "pwat": "TQV"}
+    if h:
+        fields.update(gust="VMAX_10M", total="TOT_PREC")
+    for p in LEVELS:
+        for key, param in (("z", "FI"), ("u", "U"), ("v", "V"), ("t", "T")):
+            if key != "t" or p >= 500:
+                fields[f"{key}{p}"] = f"{param}/lvt1/100/lv1/{p * 100}"
+    g = {}
+    for key, param in fields.items():
+        try:
+            values = grib_values(get(icon_url(run, h, param)))[index]
+            # FI is geopotential (m²/s²). The map expects geopotential height (m).
+            g[key] = values / 9.80665 if key.startswith("z") else values
+        except urllib.error.HTTPError as e:
+            if key == "t2" or e.code != 404:
+                raise
+    out = standard_units(g)
+    if "total" in g:
+        out["qpf"] = g["total"] / 25.4
+    return {**out, "temp": out["t2"]}
 
 
 def cfs_hours(run):
@@ -2636,42 +3079,57 @@ def cfs_url(run, h):
 
 def cfs_fields(run, h):
     url = cfs_url(run, h)
+    variables = {"t2": ("TMP", "2 m above ground"), "q2": ("SPFH", "2 m above ground"),
+                 "ps": ("PRES", "surface"), "u10": ("UGRD", "10 m above ground"),
+                 "v10": ("VGRD", "10 m above ground"), "tcc": ("TCDC", "entire atmosphere"),
+                 "pwat": ("PWAT", "entire atmosphere")}
     spans = idx_spans(get(url + ".idx").decode(), {
-        "t": lambda v, lv, f, r: v == "TMP" and lv == "2 m above ground" and "month ave" in f})
-    gid = eccodes.codes_new_from_message(ranges_get(url, spans)["t"])
-    try:
-        # CFS uses Gaussian latitudes, which are unevenly spaced.
-        ys = eccodes.codes_get_array(gid, "distinctLatitudes")
-        xs = eccodes.codes_get_array(gid, "distinctLongitudes")
-        values = eccodes.codes_get_values(gid).reshape(len(ys), len(xs))
-        if ys[0] > ys[-1]:
-            ys, values = ys[::-1], values[::-1]
-        ar = area("na")
-        y = np.interp(ar.lats, ys, np.arange(len(ys)))
-        x = np.interp(ar.lons % 360, xs, np.arange(len(xs)))
-        return {"temp": k_to_f(map_coordinates(values, np.meshgrid(y, x, indexing="ij"), order=1))}
-    finally:
-        eccodes.codes_release(gid)
+        k: (lambda v, lv, f, r, pair=pair: v == pair[0] and lv.startswith(pair[1]) and "month ave" in f)
+        for k, pair in variables.items()})
+    g = {}
+    for k, raw in unpack_parts(ranges_get(url, spans), spans).items():
+        gid = eccodes.codes_new_from_message(raw)
+        try:
+            # CFS uses Gaussian latitudes, which are unevenly spaced.
+            ys = eccodes.codes_get_array(gid, "distinctLatitudes")
+            xs = eccodes.codes_get_array(gid, "distinctLongitudes")
+            values = eccodes.codes_get_values(gid).reshape(len(ys), len(xs))
+            if ys[0] > ys[-1]:
+                ys, values = ys[::-1], values[::-1]
+            ar = area("na")
+            y = np.interp(ar.lats, ys, np.arange(len(ys)))
+            x = np.interp(ar.lons % 360, xs, np.arange(len(xs)))
+            g[k] = map_coordinates(values, np.meshgrid(y, x, indexing="ij"), order=1)
+        finally:
+            eccodes.codes_release(gid)
+    if "q2" in g and "ps" in g:
+        g["rh2"] = rh_from_q(g["q2"], g["t2"], g["ps"] / 100)
+    out = standard_units(g)
+    return {**out, "temp": out["t2"]}
 
 
 MODELS = {
     "gfs": {"name": "GFS", "latest": gfs_latest, "fields": gfs_fields, "draw": draw, "area": "na",
-            "hours": HOURS, "maps": GLOBAL_FULL,
-            "note": "No computer radar, hail or storm-rotation maps: at about 17 miles the GFS is too coarse to draw "
-                    "single storms (the HRRR and RRFS have them). Snowfall is figured at 10 inches of snow per inch of water."},
+            "hours": HOURS, "maps": GLOBAL_FULL, "std": True, "qpf_at": gfs_tpt,
+            "note": "No hail or storm-rotation maps: at about 17 miles the GFS is too coarse to draw single storms "
+                    "(the HRRR and RRFS have them), so its computer radar shows rain areas, not single storms. "
+                    "Snowfall is figured at 10 inches of snow per inch of water."},
     "ecmwf": {"name": "European", "latest": ec_latest, "fields": ec_fields, "draw": draw, "area": "na",
-              "hours": HOURS, "maps": GLOBAL_FULL,
-              "note": "No computer radar, hail or storm-rotation maps: too coarse to draw single storms, and ECMWF's free "
-                      "data doesn't include them."},
+              "hours": HOURS, "maps": GLOBAL_FULL, "std": True, "qpf_at": ec_tp,
+              "note": "No computer radar, hail or storm-rotation maps: ECMWF's free data doesn't include them. "
+                      "The 3- and 9-hour rain maps stop after hour 144, where its free files go to every 6 hours."},
     "aigfs": {"name": "AI GFS", "latest": short_latest(lambda r, h: aigfs_url(r, h, "sfc"), AI_HOURS[-1], every=6),
               "fields": aigfs_fields, "draw": draw_ai, "area": "na", "hours": AI_HOURS,
-              "maps": AI_MAPS,
+              "maps": AI_MAPS + STD_SET, "std": True,
               "note": "An AI model: it only forecasts temperature, wind, pressure, humidity and rain, so there are no "
-                      "storm fuel (CAPE), gust, snowfall, rain-or-snow or radar maps."},
+                      "storm fuel (CAPE), gust, snowfall, rain-or-snow, cloud or radar maps. Its files come every 6 hours, "
+                      "so there are no 3- or 9-hour rain maps. Water in the air is added up from its humidity at each level."},
     "aifs": {"name": "European AI", "latest": lambda now: ec_latest(now, "aifs-single", AI_HOURS[-1]),
-             "fields": aifs_fields, "draw": draw_ai, "area": "na", "hours": AI_HOURS, "maps": AI_MAPS + ["snow"],
-             "note": "An AI model: it forecasts temperature, wind, pressure, humidity, rain and snow, so there are no "
-                     "storm fuel (CAPE), gust or radar maps."},
+             "fields": aifs_fields, "draw": draw_ai, "area": "na", "hours": AI_HOURS, "maps": AI_MAPS + ["snow"] + STD_SET,
+             "std": True,
+             "note": "An AI model: it forecasts temperature, wind, pressure, humidity, cloud, rain and snow, so there are "
+                     "no storm fuel (CAPE), gust, rain-or-snow or radar maps. Its files come every 6 hours, so there are "
+                     "no 3- or 9-hour rain maps. Water in the air includes cloud water."},
     "gefs": {"name": "GEFS chances", "latest": gefs_latest, "fields": gefs_fields, "draw": draw_gefs,
              "area": "na", "hours": GEFS_HOURS, "workers": 1,
              "maps": ["rain24half", "rain24one", "freeze", "wind25", "spread500"],
@@ -2680,10 +3138,10 @@ MODELS = {
             "draw": draw_nbm, "area": "conus", "hours": NBM_HOURS,
             "maps": ["temp", "pop6", "tstm", "rain6", "snow6", "ice6", "gust", "sky", "wind80"],
             "note": "A blend of many models at the ground, so it has no jet stream, upper-air or storm-ingredient maps."},
-    "rap": {"name": "RAP", "latest": short_latest(rap_url, 18, every=1), "fields": storm_model_fields(rap_url),
+    "rap": {"name": "RAP", "latest": short_latest(rap_url, 18, every=1), "fields": storm_model_fields(rap_url, 1),
             "draw": draw_storm_model, "area": "conus", "hours": list(range(19)),
             "maps": ["temp", "dew", "radar", "cape", "gust", "mslp"]},
-    "woofnam": {"name": "WOOF-NAM", "latest": short_latest(woof_url, 84), "fields": storm_model_fields(woof_url),
+    "woofnam": {"name": "WOOF-NAM", "latest": short_latest(woof_url, 84), "fields": storm_model_fields(woof_url, 3),
                 "draw": draw_storm_model, "area": "conus", "hours": list(range(0, 85, 3)),
                 "maps": ["temp", "dew", "radar", "cape", "mslp"],
                 "note": "WOOF-NAM by Recast, CC BY 4.0. Resampled and colored by AtmosDays."},
@@ -2702,11 +3160,14 @@ MODELS = {
               "fields": cfs_fields, "draw": draw_surface, "area": "na", "hours": cfs_hours,
               "maps": ["temp"], "note": "Monthly mean temperature from NOAA CFSv2 member 01. One seasonal scenario, not a daily forecast."},
     "hrrr18": {"name": "HRRR hourly", "latest": short_latest(hrrr_url, 18, every=1),
-               "fields": hrrr_fields, "draw": draw_hrrr, "area": "conus", "hours": list(range(19)), "maps": STORM_FULL},
+               "fields": hrrr_fields, "draw": draw_hrrr, "area": "conus", "hours": list(range(19)), "maps": STORM_FULL,
+               "std": True, "note": "Runs every hour out to 18 hours, so rain maps go up to 12 hours."},
     "hrrr": {"name": "HRRR", "latest": short_latest(hrrr_url, 48), "fields": hrrr_fields, "draw": draw_hrrr,
-             "area": "conus", "hours": list(range(0, 49)), "maps": STORM_FULL, "points": True},
+             "area": "conus", "hours": list(range(0, 49)), "maps": STORM_FULL, "points": True, "std": True,
+             "note": "Goes out 48 hours, so there is no 5-day rain map."},
     "rrfs": {"name": "RRFS", "latest": short_latest(rrfs_url, RRFS_HOURS[-1], every=12), "fields": rrfs_fields,
-             "draw": draw_rrfs, "area": "conus", "hours": RRFS_HOURS, "maps": STORM_FULL},
+             "draw": draw_rrfs, "area": "conus", "hours": RRFS_HOURS, "maps": STORM_FULL, "std": True,
+             "note": "Goes out 84 hours, so there is no 5-day rain map."},
     "refs": {"name": "REFS chances", "latest": short_latest(refs_url, 60, every=12), "fields": refs_fields,
              "draw": draw_refs, "area": "conus", "hours": list(range(1, 61)),
              "maps": ["radar", "temp", "rain1", "storms40", "rotation", "heavy", "freeze", "pfrzra", "wind34", "fog"],
@@ -2740,6 +3201,48 @@ MODELS["atmosai"] = {"name": "AtmosDays AI", "latest": mix_grid.latest, "fields"
                      "outlook": {"after": mix_grid.DETAIL_THROUGH, "fields": ["rain6", "qpf"], "note": mix_grid.OUTLOOK_NOTE}}
 for _spec in MODELS.values():
     _spec["maps"] = ordered(_spec["maps"])
+
+# Interval totals are summed separately from run totals. Restrict the available
+# periods to the native cadence so empty maps never appear in a picker.
+def extend_maps(model, fields, note, step=None):
+    spec = MODELS[model]
+    spec.update(std=True, maps=ordered(spec["maps"] + fields), note=note)
+    if step:
+        spec["rain_step"] = step
+
+
+UPPER = ["h200", "h300", "h500w", "h700w", "h850w", "t500", "t700", "h850", "z500a", "t850a"]
+SURFACE = ["gust", "rh2", "temp", "tempw", "tempwp", "feels", "dew", "deww", "mslp"]
+MOISTURE = ["sky", "pwat"]
+
+
+def rain_keys(step, end):
+    return ["qpf", *(k for k, n in RAIN_WINDOWS.items() if n <= end and n % step == 0)]
+
+
+extend_maps("rap", UPPER + SURFACE + MOISTURE + ["ptype"] + rain_keys(1, 18),
+            "Hourly RAP forecasts through 18 hours. The longest rain window is 12 hours.", 1)
+extend_maps("woofnam", UPPER + SURFACE + MOISTURE + ["ptype"] + rain_keys(3, 84),
+            "WOOF-NAM by Recast, CC BY 4.0. Resampled and colored by AtmosDays. Three-hour steps through 84 hours.", 3)
+extend_maps("refs", UPPER[2:] + SURFACE[1:] + MOISTURE + rain_keys(1, 60),
+            "NOAA ensemble means and probabilities. Radar uses the probability-matched mean. "
+            "Upper-air maps start at 500 mb. Rain totals use hourly ensemble means through 60 hours.", 1)
+extend_maps("gefs", UPPER + SURFACE[1:] + MOISTURE + rain_keys(6, 384),
+            "NOAA ensemble means and chances from 31 runs. Cloud cover is a six-hour average. "
+            "Dew point and feels-like values use mean conditions. Rain comes in six-hour steps.", 6)
+extend_maps("aigefs", UPPER + ["tempw", "tempwp"] + rain_keys(6, 384),
+            "NOAA AI ensemble means every six hours. Wind is the mean vector. No 2 m humidity, gusts, "
+            "cloud cover, precipitation type or radar in these means.", 6)
+extend_maps("nbm", ["rh2", "dew", "deww", "tempw", "feels", "pwat", "rain12", "rain24", "rain48", "rain120", "qpf"],
+            "National Blend of Models. Surface forecasts and six-hour rain amounts. No pressure-level forecasts.", 6)
+extend_maps("icon", UPPER + SURFACE + MOISTURE + rain_keys(6, 180),
+            "DWD ICON, resampled and colored by AtmosDays. Maps every six hours through 180 hours.")
+extend_maps("cfsv2", ["rh2", "tempw", "dew", "deww", "sky", "pwat"],
+            "CFSv2 member 01 monthly averages. Humidity and dew point are estimated from monthly means. "
+            "Barbs show the mean wind vector. No hourly rain or storm forecasts.")
+extend_maps("atmosai", ["rh2", "rain3", "rain9", "rain12", "rain24", "rain48", "rain120"],
+            mix_grid.NOTE + " Relative humidity uses the blended temperature and dew point. No wind direction or upper-air forecast.")
+
 # AtmosDays AI runs only when asked for by name (its own group in the workflow).
 DEFAULT_MODELS = [k for k in MODELS if k != "atmosai"]
 # Taken off the page by hand: dropped from the map list the next time any model uploads.
@@ -2807,6 +3310,28 @@ def backfill_numbers(model, entry):
         list(pool.map(one, hours))
 
 
+def interval_rain(step, amounts, windows, save, field_hours):
+    """Sum only consecutive native steps. A missing step breaks run totals,
+    but later complete rolling windows can still be published."""
+    longest = max((RAIN_WINDOWS[k] for k in windows if k != "qpf"), default=0)
+    for h in sorted(amounts):
+        total = None
+        pics = {}
+        for n in range(step, (h if "qpf" in windows else min(h, longest)) + 1, step):
+            part = amounts.get(h - n + step)
+            if part is None:
+                break
+            total = part.copy() if total is None else total + part
+            for key in windows:
+                if (key == "qpf" and n == h) or RAIN_WINDOWS.get(key) == n:
+                    pics[key] = total.copy()
+        if pics:
+            save(h, pics)
+            if field_hours is not None:
+                for key in pics:
+                    field_hours.setdefault(key, []).append(h)
+
+
 def render_model(model, run, hours, out_dir, upload, points=None, field_hours=None, radar_grids=None):
     """Draws and uploads every hour. field_hours collects, per map, the hours that have a
     picture: a map with nothing to show for an hour (rain totals at hour 0, a field a
@@ -2814,12 +3339,55 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
     showing a blank map."""
     spec = MODELS[model]
     lock = threading.Lock()
+    std = spec.get("std", False)
+    ar = area(spec["area"])
+    start = dt.datetime.strptime(run, "%Y%m%d%H")
+    # Run totals (and pressure, for the 6-hour map's lines) by hour, for the rain totals
+    # over 3 hours to 5 days that are drawn once every hour is in.
+    totals, pressure, hourly = {}, {}, {}
+    step = spec.get("rain_step")
+    windows = [k for k in RAIN_WINDOWS if std and k in spec["maps"]]
+    if step and "qpf" in spec["maps"]:
+        windows.append("qpf")
+
+    def save(h, pics):
+        for field, data in pics.items():
+            key = f"{model}/{run}/{field}/{h:03d}.webp"
+            if out_dir:
+                p = os.path.join(out_dir, key)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "wb") as fh:
+                    fh.write(data)
+            if upload:
+                send("PUT", f"/weather/models/upload/{key}", data, "image/webp")
 
     def one(h):
         f = spec["fields"](run, h)
         if points is not None and f.get("pts") is not None:
             points[h] = f["pts"]
         pics = {k: v for k, v in spec["draw"](f, h).items() if k in spec["maps"] and v}
+        if std:
+            if model == "atmosai":
+                if "temp" in pics and "dew" in pics and f.get("t") is not None and f.get("td") is not None:
+                    t, td = (mix_grid.to_pixels(f[k], ar) for k in ("t", "td"))
+                    f["rh2"] = rh_from((t - 32) / 1.8 + 273.15, (td - 32) / 1.8 + 273.15)
+                if "rain1" in pics and f.get("storm") is not None:
+                    with lock:
+                        hourly[h] = f["storm"]["rate"]
+                if "qpf" in pics:
+                    f["qpf"] = mix_grid.detailed(f.get("total_px"), f.get("total"), ar)
+            want = set(spec["maps"]) - set(pics) - set(RAIN_WINDOWS)
+            pics.update({k: v for k, v in std_maps(ar, f, start + dt.timedelta(hours=h), want,
+                                                     spec["area"] == "conus").items() if v})
+            if windows:
+                with lock:
+                    if step:
+                        if f.get("step_inches") is not None:
+                            totals[h] = f["step_inches"].astype(np.float32)
+                    elif f.get("qpf") is not None or h == 0:
+                        totals[h] = (f["qpf"] if h else np.zeros((ar.height, ar.width))).astype(np.float32)
+                    if f.get("msl") is not None and "precip" in windows:
+                        pressure[h] = f["msl"].astype(np.float32)
         if field_hours is not None:
             with lock:
                 for k in pics:
@@ -2830,15 +3398,7 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
             numbers = city_grid(model, f)
             if numbers:
                 pics["numbers"] = numbers
-        for field, data in pics.items():
-            key = f"{model}/{run}/{field}/{h:03d}.webp"
-            if out_dir:
-                p = os.path.join(out_dir, key)
-                os.makedirs(os.path.dirname(p), exist_ok=True)
-                with open(p, "wb") as fh:
-                    fh.write(data)
-            if upload:
-                send("PUT", f"/weather/models/upload/{key}", data, "image/webp")
+        save(h, pics)
         # Same protected path and retention as radar. Keep the data layer
         # out of the map picker and advertise only successful frame uploads.
         if "radar" in pics and f.get("native_radar") and radar_grids is not None:
@@ -2866,7 +3426,76 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
         for h in pool.map(one, hours):
             done.append(h)
             print(f"  {model} {run} +{h}h", flush=True)
+    if step:
+        def save_amounts(h, amounts):
+            save(h, {k: rain_pic(ar, v, k, pressure.get(h) if k == "precip" else None)
+                     for k, v in amounts.items()})
+        interval_rain(step, totals, windows, save_amounts, field_hours)
+    elif windows:
+        if hourly:
+            # Short windows use only the hours actually drawn by the storm model.
+            def save_short(h, amounts):
+                save(h, {k: picture(ar, colorize(v, k)) for k, v in amounts.items()})
+            interval_rain(1, hourly, ["rain3", "rain9"], save_short, field_hours)
+            windows = [k for k in windows if k not in ("rain3", "rain9")]
+        rain_windows(spec, run, done, windows, totals, pressure, field_hours, lock, save)
     return done
+
+
+def rain_windows(spec, run, done, windows, totals, pressure, field_hours, lock, save):
+    """Rain and melted snow over 3, 6, 9, 12, 24, 48 and 120 hours ending at each drawn hour:
+    the run total at the hour minus the run total N hours before. A start hour the run
+    didn't draw (3 hours before a 6-hourly GFS map) is read with the model's "qpf_at"
+    when it has one; a window the model can't fill (it starts before hour 0, or the model
+    has no file then) gets no picture for that hour."""
+    ar = area(spec["area"])
+    extra = {}
+
+    def total_at(h):
+        if h in totals:
+            return totals[h]
+        if h == 0:
+            return np.zeros((ar.height, ar.width), np.float32)  # nothing has fallen when the run starts
+        if h not in extra:
+            try:
+                extra[h] = spec["qpf_at"](run, h) if spec.get("qpf_at") else None
+            except Exception as e:  # noqa: BLE001  that window is just left out
+                print(f"  rain total at +{h}h not available: {e!r}", flush=True)
+                extra[h] = None
+        return extra[h]
+
+    def one(h):
+        now = totals.get(h)
+        if now is None:
+            return
+        pics = {}
+        for k in windows:
+            n = RAIN_WINDOWS[k]
+            if k in (field_hours or {}) and h in field_hours[k]:
+                continue  # the model's own map (GFS's 6-hour "precip")
+            if h - n < 0:
+                continue
+            before = total_at(h - n)
+            if before is None:
+                continue
+            amount = np.clip(now - before, 0, None)
+            if k == "precip":
+                pics[k] = rain_pic(ar, amount, "precip", pressure.get(h), 16 if spec["area"] == "conus" else 8)
+            else:
+                pics[k] = picture(ar, colorize(amount, k))
+        pics = {k: v for k, v in pics.items() if v}
+        if field_hours is not None:
+            with lock:
+                for k in pics:
+                    field_hours.setdefault(k, []).append(h)
+        save(h, pics)
+
+    # The extra start hours are read first, then the maps are drawn side by side.
+    need = sorted({h - RAIN_WINDOWS[k] for h in done for k in windows if h - RAIN_WINDOWS[k] > 0} - set(totals))
+    with cf.ThreadPoolExecutor(max_workers=spec.get("workers", 4)) as pool:
+        list(pool.map(total_at, need))
+        list(pool.map(one, sorted(done)))
+    print(f"  rain totals over {', '.join(str(RAIN_WINDOWS[k]) for k in windows)} hours drawn", flush=True)
 
 
 def main():
@@ -2886,7 +3515,7 @@ def main():
     now = dt.datetime.now(dt.timezone.utc)
     current = current_manifest() if a.upload else {"models": {}}
     manifest = {"updated": now.isoformat(timespec="seconds"), "bbox": list(BBOX), "legends": LEGENDS,
-                "names": FIELD_NAMES, "fieldLegend": FIELD_LEGEND,
+                "names": FIELD_NAMES, "fieldLegend": FIELD_LEGEND, "fieldGroups": FIELD_GROUPS,
                 "credit": "NOAA NCEP GFS, AIGFS, AIGEFS, GEFS, NBM, HRRR, RAP, RRFS, REFS, HREF, NAM, CFSv2 and HiResW; ECMWF IFS, ENS and AIFS open data and WOOF-NAM by Recast (CC BY 4.0); DWD ICON. Resampled and colored by AtmosDays.",
                 "models": dict(current.get("models") or {})}
     order = {k: i for i, k in enumerate(MODELS)}
