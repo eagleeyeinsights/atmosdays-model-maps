@@ -1,0 +1,51 @@
+name: AtmosDays AI - what model agreement is worth
+
+# Counts, from the saved forecast history, how close the measured temperature, dew point and wind
+# came to the middle of the GFS, European and HRRR for each size of gap between them (ml/agree.py).
+# The website's "what the models say here" card quotes these numbers. The table (agree-v1.json in
+# the "ml-data" release) is public. Public repo: free minutes.
+on:
+  schedule:
+    - cron: '23 16 * * 6'   # Saturdays
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-agree
+  cancel-in-progress: false
+
+jobs:
+  agree:
+    if: github.repository == 'eagleeyeinsights/atmosdays-model-maps'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Get the last 13 months of saved forecasts and measured values
+        run: |
+          mkdir -p data
+          for i in $(seq 0 12); do
+            m=$(date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m)
+            gh release download ml-data -R "$GITHUB_REPOSITORY" -D data --clobber -p "s2-$m.npz" -p "truth-$m.npz" || true
+          done
+          ls -la data
+      - name: Measure and publish
+        env:
+          MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
+        run: |
+          python -m ml.run agree --data data --out agree-v1.json
+          gh release upload ml-data agree-v1.json --clobber -R "$GITHUB_REPOSITORY"
+          # The table is saved above first, so a refused or failed send to the website loses nothing.
+          python -m ml.run agree --data data --out agree-v1.json --upload

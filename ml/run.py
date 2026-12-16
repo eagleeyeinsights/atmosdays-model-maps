@@ -22,6 +22,9 @@
   python -m ml.run conftrain --data DIR --ens DIR --out FILE [--b3 FILE]
       Trains and tests the stage 3A ranges and confidence (ml/confidence.py) from the stage 2 history in
       --data (with the airport readings obs-YEAR.npz) and the GEFS files of the ensemble archive in --ens.
+  python -m ml.run agree --data DIR --out FILE [--months N] [--upload]
+      Measures what a gap between the models has meant (ml/agree.py) and, with
+      --upload, sends the table to the website.
   python -m ml.run stormscore --out FILE [--prev FILE] [--runs RUN,RUN]
       Scores the hourly rain maps of past runs against radar rainfall (ml/storm_score.py).
   python -m ml.run mixtrain --data DIR --model FILE --out FILE [--partial]
@@ -458,6 +461,28 @@ def rainlive(a):
             upload_release(a.release, path)
 
 
+def agree(a):
+    """What model agreement has been worth: gap between models -> how close the measured value came (ml/agree.py)."""
+    import json
+    from ml.agree import measure
+    names = sorted(os.path.basename(p)[3:10] for p in __import__("glob").glob(os.path.join(a.data, "s2-*.npz")))
+    res = measure(a.data, set(names[-a.months:]))
+    rows = sum(res["fields"][f][s]["rows"] for f in res["fields"] for s in ("days1-2", "days3-7"))
+    if rows < 100000:
+        raise SystemExit(f"only {rows} rows: not replacing the table")
+    with open(a.out, "w") as f:
+        json.dump(res, f, separators=(",", ":"))
+    print(json.dumps({f: {s: res["fields"][f][s]["all"] for s in ("days1-2", "days3-7")} for f in res["fields"]}, indent=1), flush=True)
+    if a.upload:
+        if len(os.environ.get("MODELS_UPLOAD_KEY", "")) < 24:
+            print("MODELS_UPLOAD_KEY is not set; not uploading")
+            return
+        from render_models import send
+        with open(a.out, "rb") as f:
+            send("PUT", "/weather/models/upload/ml/agree-v1.json", f.read(), "application/json")
+        print("uploaded the agreement table", flush=True)
+
+
 def stormscore(a):
     """Score the hourly rain maps of a few past runs against radar rainfall (ml/storm_score.py)."""
     import json
@@ -547,12 +572,17 @@ def main():
     rl = sub.add_parser("rainlive")
     rl.add_argument("--data", required=True)
     rl.add_argument("--release", default="")
+    ag = sub.add_parser("agree")
+    ag.add_argument("--data", required=True)
+    ag.add_argument("--out", required=True)
+    ag.add_argument("--months", type=int, default=13)
+    ag.add_argument("--upload", action="store_true")
     ss = sub.add_parser("stormscore")
     ss.add_argument("--out", required=True)
     ss.add_argument("--prev", default="", help="last week's report, to add to")
     ss.add_argument("--runs", default="", help="runs to score (YYYYMMDDHH, comma separated) instead of the usual four")
     a = p.parse_args()
-    {"mix3btrain": mix3btrain, "record": record, "conftrain": conftrain, "ensarchive": ensarchive, "stormscore": stormscore, "rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
+    {"agree": agree, "mix3btrain": mix3btrain, "record": record, "conftrain": conftrain, "ensarchive": ensarchive, "stormscore": stormscore, "rainlive": rainlive, "raintrain": raintrain, "gctrain": gctrain, "prestrain": prestrain, "s2build": s2build, "build": build, "train": train, "live": live, "mixbuild": mixbuild, "mixtrain": mixtrain}[a.cmd](a)
 
 
 if __name__ == "__main__":
