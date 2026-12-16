@@ -622,12 +622,12 @@ def gfs_url(run, h):
 # inside GitHub's free 2,000 minutes a month.
 def gfs_latest(now):
     t = now.replace(minute=0, second=0, microsecond=0)
-    t -= dt.timedelta(hours=t.hour % 12)
+    t -= dt.timedelta(hours=t.hour % 6)
     for _ in range(4):
         run = t.strftime("%Y%m%d%H")
         if exists(gfs_url(run, HOURS[-1]) + ".idx"):
             return run
-        t -= dt.timedelta(hours=12)
+        t -= dt.timedelta(hours=6)
     return None
 
 
@@ -1485,12 +1485,12 @@ def gefs_url(run, h, member):
 
 def gefs_latest(now):
     t = now.replace(minute=0, second=0, microsecond=0)
-    t -= dt.timedelta(hours=t.hour % 12)
+    t -= dt.timedelta(hours=t.hour % 6)
     for _ in range(4):
         run = t.strftime("%Y%m%d%H")
         if all(exists(gefs_url(run, GEFS_HOURS[-1], m) + ".idx") for m in (GEFS_MEMBERS[0], GEFS_MEMBERS[-1])):
             return run
-        t -= dt.timedelta(hours=12)
+        t -= dt.timedelta(hours=6)
     return None
 
 
@@ -2378,7 +2378,10 @@ def snd_check(model, data, lat=32.9, lon=-97.0):
 def render_soundings(model, run, out_dir, upload, pick=None):
     """Packs and uploads every hour; returns the manifest entry, or None if no hour worked."""
     spec = SND[model]
-    hours = [h for h in spec["hours"] if h in pick] if pick else spec["hours"]
+    available = spec["hours"](run) if callable(spec["hours"]) else spec["hours"]
+            hours = [h for h in available if h in pick] if pick else available
+            if pick and model == "cfsv2":
+                hours = available[:2]
     sampler = Sampler(spec["grid"])
     lock = threading.Lock()
     done = []
@@ -2511,6 +2514,149 @@ def ordered(maps):
     return seen
 
 
+NCEP = "https://nomads.ncep.noaa.gov/pub/data/nccf/com"
+
+
+def rap_url(run, h):
+    return f"https://noaa-rap-pds.s3.amazonaws.com/rap.{run[:8]}/rap.t{run[8:]}z.awp130pgrbf{h:02d}.grib2"
+
+
+def woof_url(run, h):
+    root = "https://woof-nam.recastsystems.com/woof-nam/12km"
+    return f"{root}/{run[:8]}/{run[8:]}z/woof-nam.t{run[8:]}z.awphys{h:02d}.tm00.grib2"
+
+
+def aigefs_url(run, h):
+    return (f"{NCEP}/aigefs/prod/aigefs.{run[:8]}/{run[8:]}/ensstat/products/atmos/grib2/"
+            f"aigefs.t{run[8:]}z.sfc.avg.f{h:03d}.grib2")
+
+
+def surface_fields(url, h):
+    # Only read the published ensemble means. Never substitute a single member.
+    want = {"t": ("TMP", "2 m above ground"), "u": ("UGRD", "10 m above ground"),
+            "v": ("VGRD", "10 m above ground"), "p": ("PRMSL", "mean sea level")}
+    spans = idx_spans(get(url + ".idx").decode(), {
+        k: lambda v, lv, f, r, pair=pair: (v, lv) == pair and "ens mean" in r for k, pair in want.items()})
+    ar = area("na")
+    g = {k: decode(v).sample(ar) for k, v in ranges_get(url, spans).items()}
+    return {"temp": k_to_f(g["t"]), "wind": np.hypot(g["u"], g["v"]) * 2.23694,
+            "pressure": (g["p"] / 100, g["u"] * KT, g["v"] * KT)}
+
+
+def draw_surface(f, h):
+    ar = area("na")
+    out = {"temp": temp_pic(ar, f["temp"])}
+    if "pressure" in f:
+        out["wind"] = picture(ar, fill(f["wind"], "wind"))
+        out["mslp"] = mslp_pic(ar, *f["pressure"], 6)
+    if "freeze" in f:
+        out["freeze"] = picture(ar, fill(f["freeze"], "prob"))
+    return out
+
+
+def eps_path(run, h):
+    return f"/{run[:8]}/{run[8:]}z/ifs/0p25/enfo/{run}0000-{h}h-enfo-ef"
+
+
+def latest_file(check, every=12):
+    def latest(now):
+        t = now - dt.timedelta(hours=now.hour % every)
+        for i in range(4):
+            run = (t - dt.timedelta(hours=i * every)).strftime("%Y%m%d%H")
+            if check(run):
+                return run
+        return None
+    return latest
+
+
+def eps_fields(run, h):
+    path = eps_path(run, h)
+    rows = (json.loads(line) for line in ec_get(path + ".index").splitlines() if line.strip())
+    spans = {int(x["number"]): (x["_offset"], x["_offset"] + x["_length"] - 1)
+             for x in rows if x.get("param") == "2t" and x.get("type") == "pf"}
+    if set(spans) != set(range(1, 51)):
+        raise ValueError("Incomplete ECMWF ensemble")
+    # Accumulate on the native grid before sampling the two statistics.
+    total, frozen = 0, 0
+    for raw in ranges_get(path + ".grib2", spans, fetch=ec_get).values():
+        grid = decode(raw)
+        total = total + grid.values
+        frozen = frozen + (grid.values < 273.15)
+    grid.values = total / 50
+    temp = k_to_f(grid.sample(area("na")))
+    grid.values = frozen * 2.0
+    return {"temp": temp, "freeze": grid.sample(area("na"))}
+
+
+def icon_url(run, h, field="T_2M"):
+    cycle = dt.datetime.strptime(run, "%Y%m%d%H").strftime("%Y-%m-%dT%H") + "%3A00"
+    return f"https://opendata.dwd.de/weather/nwp/v1/m/icon/p/{field}/r/{cycle}/s/PT{h:03d}H00M.grib2"
+
+
+def grib_values(raw):
+    gid = eccodes.codes_new_from_message(raw)
+    try:
+        return eccodes.codes_get_values(gid)
+    finally:
+        eccodes.codes_release(gid)
+
+
+_icon_index = {}
+
+
+def icon_fields(run, h):
+    # Native triangular cells. Build one spherical nearest-cell lookup per run.
+    if run not in _icon_index:
+        from scipy.spatial import cKDTree
+        lat, lon = (grib_values(get(icon_url(run, 0, key))) for key in ("CLAT", "CLON"))
+        if np.max(np.abs(lat)) > np.pi:
+            lat, lon = np.radians(lat), np.radians(lon)
+        lon = (lon + np.pi) % (2 * np.pi) - np.pi
+        ar = area("na")
+        west, south, east, north = np.radians(AREAS["na"][0])
+        cells = np.flatnonzero((lon > west - .02) & (lon < east + .02) & (lat > south - .02) & (lat < north + .02))
+
+        def xyz(y, x):
+            return np.stack([np.cos(y) * np.cos(x), np.cos(y) * np.sin(x), np.sin(y)], axis=-1)
+        tree = cKDTree(xyz(lat[cells], lon[cells]))
+        pixels = xyz(*np.meshgrid(np.radians(ar.lats), np.radians(ar.lons), indexing="ij"))
+        _icon_index[run] = cells[tree.query(pixels)[1]]
+    return {"temp": k_to_f(grib_values(get(icon_url(run, h)))[_icon_index[run]])}
+
+
+def cfs_hours(run):
+    # Use the 15th at 12 UTC as the stable comparison time for each full calendar month.
+    start = dt.datetime.strptime(run, "%Y%m%d%H")
+    months = [divmod(start.year * 12 + start.month - 1 + i, 12) for i in range(1, 10)]
+    return [int((dt.datetime(y, m + 1, 15, 12) - start).total_seconds() / 3600) for y, m in months]
+
+
+def cfs_url(run, h):
+    month = (dt.datetime.strptime(run, "%Y%m%d%H") + dt.timedelta(hours=h)).strftime("%Y%m")
+    return (f"{NCEP}/cfs/prod/cfs.{run[:8]}/{run[8:]}/monthly_grib_01/"
+            f"flxf.01.{run}.{month}.avrg.grib.grb2")
+
+
+def cfs_fields(run, h):
+    url = cfs_url(run, h)
+    spans = idx_spans(get(url + ".idx").decode(), {
+        "t": lambda v, lv, f, r: v == "TMP" and lv == "2 m above ground" and "month ave" in f})
+    gid = eccodes.codes_new_from_message(ranges_get(url, spans)["t"])
+    try:
+        # CFS uses Gaussian latitudes, which are unevenly spaced.
+        ys = eccodes.codes_get_array(gid, "distinctLatitudes")
+        xs = eccodes.codes_get_array(gid, "distinctLongitudes")
+        values = eccodes.codes_get_values(gid).reshape(len(ys), len(xs))
+        if ys[0] > ys[-1]:
+            ys, values = ys[::-1], values[::-1]
+        ar = area("na")
+        y = np.interp(ar.lats, ys, np.arange(len(ys)))
+        x = np.interp(ar.lons % 360, xs, np.arange(len(xs)))
+        return {"temp": k_to_f(map_coordinates(values, np.meshgrid(y, x, indexing="ij"), order=1))}
+    finally:
+        eccodes.codes_release(gid)
+
+
 MODELS = {
     "gfs": {"name": "GFS", "latest": gfs_latest, "fields": gfs_fields, "draw": draw, "area": "na",
             "hours": HOURS, "maps": GLOBAL_FULL,
@@ -2520,7 +2666,7 @@ MODELS = {
               "hours": HOURS, "maps": GLOBAL_FULL,
               "note": "No computer radar, hail or storm-rotation maps: too coarse to draw single storms, and ECMWF's free "
                       "data doesn't include them."},
-    "aigfs": {"name": "AI GFS", "latest": short_latest(lambda r, h: aigfs_url(r, h, "sfc"), AI_HOURS[-1], every=12),
+    "aigfs": {"name": "AI GFS", "latest": short_latest(lambda r, h: aigfs_url(r, h, "sfc"), AI_HOURS[-1], every=6),
               "fields": aigfs_fields, "draw": draw_ai, "area": "na", "hours": AI_HOURS,
               "maps": AI_MAPS,
               "note": "An AI model: it only forecasts temperature, wind, pressure, humidity and rain, so there are no "
@@ -2533,10 +2679,33 @@ MODELS = {
              "area": "na", "hours": GEFS_HOURS, "workers": 1,
              "maps": ["rain24half", "rain24one", "freeze", "wind25", "spread500"],
              "note": "Chances worked out from 31 GFS runs. For one run's temperature, jet stream and so on, pick GFS."},
-    "nbm": {"name": "NBM blend", "latest": short_latest(nbm_url, NBM_HOURS[-1], every=12), "fields": nbm_fields,
+    "nbm": {"name": "NBM blend", "latest": short_latest(nbm_url, NBM_HOURS[-1], every=6), "fields": nbm_fields,
             "draw": draw_nbm, "area": "conus", "hours": NBM_HOURS,
             "maps": ["temp", "pop6", "tstm", "rain6", "snow6", "ice6", "gust", "sky", "wind80"],
             "note": "A blend of many models at the ground, so it has no jet stream, upper-air or storm-ingredient maps."},
+    "rap": {"name": "RAP", "latest": short_latest(rap_url, 18, every=1), "fields": storm_model_fields(rap_url),
+            "draw": draw_storm_model, "area": "conus", "hours": list(range(19)),
+            "maps": ["temp", "dew", "radar", "cape", "gust", "mslp"]},
+    "woofnam": {"name": "WOOF-NAM", "latest": short_latest(woof_url, 84), "fields": storm_model_fields(woof_url),
+                "draw": draw_storm_model, "area": "conus", "hours": list(range(0, 85, 3)),
+                "maps": ["temp", "dew", "radar", "cape", "mslp"],
+                "note": "WOOF-NAM by Recast, CC BY 4.0. Resampled and colored by AtmosDays."},
+    "icon": {"name": "ICON", "latest": latest_file(lambda r: exists(icon_url(r, 180))),
+             "fields": icon_fields, "draw": draw_surface, "area": "na", "hours": list(range(0, 181, 6)),
+             "maps": ["temp"], "workers": 1, "note": "Source: DWD ICON. Resampled and colored by AtmosDays."},
+    "eps": {"name": "ECMWF EPS", "latest": latest_file(lambda r: ec_exists(eps_path(r, 360) + ".index")),
+            "fields": eps_fields, "draw": draw_surface, "area": "na", "hours": list(range(12, 361, 12)),
+            "maps": ["temp", "freeze"], "workers": 2,
+            "note": "Mean temperature and freezing probability from 50 perturbed ECMWF ENS members."},
+    "aigefs": {"name": "AIGEFS", "latest": short_latest(aigefs_url, 384),
+               "fields": lambda r, h: surface_fields(aigefs_url(r, h), h), "draw": draw_surface,
+               "area": "na", "hours": list(range(6, 385, 6)), "maps": ["temp", "wind", "mslp"],
+               "note": "NOAA AI ensemble mean. Wind shows the speed of the mean wind vector."},
+    "cfsv2": {"name": "CFSv2 monthly", "latest": latest_file(lambda r: exists(cfs_url(r, cfs_hours(r)[-1]) + ".idx")),
+              "fields": cfs_fields, "draw": draw_surface, "area": "na", "hours": cfs_hours,
+              "maps": ["temp"], "note": "Monthly mean temperature from NOAA CFSv2 member 01. One seasonal scenario, not a daily forecast."},
+    "hrrr18": {"name": "HRRR hourly", "latest": short_latest(hrrr_url, 18, every=1),
+               "fields": hrrr_fields, "draw": draw_hrrr, "area": "conus", "hours": list(range(19)), "maps": STORM_FULL},
     "hrrr": {"name": "HRRR", "latest": short_latest(hrrr_url, 48), "fields": hrrr_fields, "draw": draw_hrrr,
              "area": "conus", "hours": list(range(0, 49)), "maps": STORM_FULL, "points": True},
     "rrfs": {"name": "RRFS", "latest": short_latest(rrfs_url, RRFS_HOURS[-1], every=12), "fields": rrfs_fields,
@@ -2677,7 +2846,7 @@ def main():
     current = current_manifest() if a.upload else {"models": {}}
     manifest = {"updated": now.isoformat(timespec="seconds"), "bbox": list(BBOX), "legends": LEGENDS,
                 "names": FIELD_NAMES, "fieldLegend": FIELD_LEGEND,
-                "credit": "NOAA NCEP GFS, AIGFS, GEFS, NBM, HRRR, RRFS, REFS, HREF, NAM and HiResW; ECMWF open data (IFS and AIFS), CC BY 4.0",
+                "credit": "NOAA NCEP GFS, AIGFS, AIGEFS, GEFS, NBM, HRRR, RAP, RRFS, REFS, HREF, NAM, CFSv2 and HiResW; ECMWF IFS, ENS and AIFS open data and WOOF-NAM by Recast (CC BY 4.0); DWD ICON. Resampled and colored by AtmosDays.",
                 "models": dict(current.get("models") or {})}
     order = {k: i for i, k in enumerate(MODELS)}
     failed = []
@@ -2697,7 +2866,7 @@ def main():
                         retire(model, manifest)
                 continue
             old = manifest["models"].get(model) or {}
-            if old.get("run") == run and not a.force:
+            if (old.get("run") or "") > run or (old.get("run") == run and not a.force):
                 print(f"{model}: run {run} is already up")
                 continue
             print(f"{model}: drawing run {run}", flush=True)
