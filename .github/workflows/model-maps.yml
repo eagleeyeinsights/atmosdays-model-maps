@@ -26,6 +26,10 @@ on:
         description: 'Which models (comma list; leave empty for all)'
         type: string
         default: ''
+      numbers_only:
+        description: 'Fill city temperature and dew point values on current runs only'
+        type: boolean
+        default: false
       test_only:
         description: 'Test: draw a few hours and keep them as a download, upload nothing'
         type: boolean
@@ -84,12 +88,13 @@ jobs:
           MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
           MODELS_SITE: https://atmosdays.eagleeyeinsightsllc.com
           MODELS: ${{ matrix.models }}
+          NUMBERS: ${{ inputs.numbers_only && '--numbers-only' || '' }}
           FORCE: ${{ inputs.force && '--force' || '' }}
           # Stage 3B (ml/mix3b_grid.py). The repository variable AI_3B switches it without a code change:
           # shadow (default) logs differences and keeps stage 1. Use on to publish eligible fields or off to skip.
           AI_3B: ${{ vars.AI_3B || 'shadow' }}
           AI_3B_DEWPOINT: ${{ vars.AI_3B_DEWPOINT || 'off' }}
-        run: python render_models.py --upload --models "$MODELS" $FORCE
+        run: python render_models.py --upload --models "$MODELS" $FORCE $NUMBERS
       - name: Test drawing (nothing uploaded)
         if: ${{ inputs.test_only }}
         env:

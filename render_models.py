@@ -2770,6 +2770,43 @@ def map_list(maps, done, field_hours):
     return fields, fhours
 
 
+def city_grid(model, f):
+    """Lossless whole °F on the same Mercator pixels as the map. Zero means missing."""
+    temp, dew = f.get("t2", f.get("temp")), f.get("d2")
+    if model == "atmosai" and f.get("t") is not None:
+        temp, dew = (mix_grid.to_pixels(f[k], area("conus")) for k in ("t", "td"))
+    if temp is None:
+        return None
+    rgb = np.zeros(temp.shape + (3,), dtype=np.uint8)
+    for channel, values in enumerate((temp, dew)):
+        if values is not None:
+            good = np.isfinite(values) & (values >= -120) & (values <= 134)
+            rgb[..., channel][good] = (np.rint(values[good]) + 121).astype(np.uint8)
+    out = io.BytesIO()
+    Image.fromarray(rgb).save(out, format="WEBP", lossless=True, method=2)
+    return out.getvalue()
+
+
+def backfill_numbers(model, entry):
+    """Add numbers to the currently published frames without replacing the manifest."""
+    if not entry or "temp" not in entry.get("fields", []):
+        return
+    spec, run = MODELS[model], entry["run"]
+
+    def one(h):
+        key = f"{model}/{run}/numbers/{h:03d}.webp"
+        if exists(f"{site()}/weather/models/img/{key}"):
+            return
+        data = city_grid(model, spec["fields"](run, h))
+        if data:
+            send("PUT", f"/weather/models/upload/{key}", data, "image/webp")
+            print(f"{model} {run} +{h}h numbers", flush=True)
+
+    hours = entry.get("fieldHours", {}).get("temp") or entry["hours"]
+    with cf.ThreadPoolExecutor(max_workers=spec.get("workers", 4)) as pool:
+        list(pool.map(one, hours))
+
+
 def render_model(model, run, hours, out_dir, upload, points=None, field_hours=None, radar_grids=None):
     """Draws and uploads every hour. field_hours collects, per map, the hours that have a
     picture: a map with nothing to show for an hour (rain totals at hour 0, a field a
@@ -2787,6 +2824,12 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
             with lock:
                 for k in pics:
                     field_hours.setdefault(k, []).append(h)
+        # The numeric grid uses the same access rules and retention as its map.
+        # Add after collecting the picker fields so it never appears as a layer.
+        if "temp" in pics:
+            numbers = city_grid(model, f)
+            if numbers:
+                pics["numbers"] = numbers
         for field, data in pics.items():
             key = f"{model}/{run}/{field}/{h:03d}.webp"
             if out_dir:
@@ -2833,6 +2876,7 @@ def main():
     ap.add_argument("--hours", help="comma list for a quick test, e.g. 0,6,12")
     ap.add_argument("--models", default=",".join(DEFAULT_MODELS))
     ap.add_argument("--force", action="store_true", help="draw even if this run is already up")
+    ap.add_argument("--numbers-only", action="store_true", help="add city values to current maps")
     ap.add_argument("--no-soundings", action="store_true", help="skip the click-anywhere sounding grids")
     a = ap.parse_args()
     if a.upload and len(os.environ.get("MODELS_UPLOAD_KEY", "")) < 24:
@@ -2850,6 +2894,9 @@ def main():
     for model in a.models.split(","):
         spec = MODELS[model]
         try:
+            if a.numbers_only:
+                backfill_numbers(model, manifest["models"].get(model))
+                continue
             run = spec["latest"](now)
             if not run:
                 print(f"{model}: no complete run found")
