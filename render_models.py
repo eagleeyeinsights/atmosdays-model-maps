@@ -2378,10 +2378,7 @@ def snd_check(model, data, lat=32.9, lon=-97.0):
 def render_soundings(model, run, out_dir, upload, pick=None):
     """Packs and uploads every hour; returns the manifest entry, or None if no hour worked."""
     spec = SND[model]
-    available = spec["hours"](run) if callable(spec["hours"]) else spec["hours"]
-            hours = [h for h in available if h in pick] if pick else available
-            if pick and model == "cfsv2":
-                hours = available[:2]
+    hours = [h for h in spec["hours"] if h in pick] if pick else spec["hours"]
     sampler = Sampler(spec["grid"])
     lock = threading.Lock()
     done = []
@@ -2871,7 +2868,10 @@ def main():
                 continue
             print(f"{model}: drawing run {run}", flush=True)
             t0 = time.time()
-            hours = [h for h in spec["hours"] if h in pick] if pick else spec["hours"]
+            available = spec["hours"](run) if callable(spec["hours"]) else spec["hours"]
+            hours = [h for h in available if h in pick] if pick else available
+            if pick and model == "cfsv2":
+                hours = available[:2]
             points = {} if spec.get("points") else None
             field_hours = {}
             radar_grids = {}
