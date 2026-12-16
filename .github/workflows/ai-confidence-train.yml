@@ -5,6 +5,8 @@ name: AtmosDays AI ranges and confidence - train
 # GEFS ensemble in the archive (releases ens-YYYY-MM). Tested on five held-back sets of two-week blocks
 # against a reference method (EMOS); a field's ranges ship only if every check passes. The test results
 # (confidence-v1.native-report.json) are public; the trained trees are stored encrypted, like the mix.
+# With the stage 3B test's forecasts (mix3b-held.npz, from ai-mix3b-train.yml earlier the same day) the ranges are
+# also straightened around the 3B number and checked there; a 3B number goes on the maps only with them.
 on:
   schedule:
     - cron: '17 15 * * 4'   # Thursdays, after the weekly history top-up and the gust and cloud training
@@ -37,13 +39,13 @@ jobs:
       - name: Get the history, the airport readings and the GEFS archive
         run: |
           mkdir -p data ens model
-          gh release download ml-data -R "$GITHUB_REPOSITORY" -D data --clobber -p 's2-*' -p 'truth-*' -p 'stations.json' -p 'obs-*.npz' -p 'live-*.npz'
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D data --clobber -p 's2-*' -p 'truth-*' -p 'stations.json' -p 'obs-*.npz' -p 'live-*.npz' -p 'mix3b-held.npz'
           for tag in $(gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName' | grep '^ens-'); do
             gh release download "$tag" -R "$GITHUB_REPOSITORY" -D ens --clobber -p 'gefs-*.npz' || true
           done
           echo "history files: $(ls data | wc -l); GEFS runs: $(ls ens | wc -l)"
       - name: Train and test
-        run: python -m ml.run conftrain --data data --ens ens --out model/confidence-v1.native.json
+        run: python -m ml.run conftrain --data data --ens ens --out model/confidence-v1.native.json --b3 data/mix3b-held.npz
       - name: Keep the results (trees encrypted)
         env:
           MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}

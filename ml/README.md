@@ -72,6 +72,22 @@ train or write these forecasts or models.
 It doesn't predict tornadoes, hail or hurricanes. It corrects temperature, dew
 point and wind at a place; on stormy days the official warnings come first.
 
+## AtmosDays AI computer radar
+
+The `radar` layer shows hourly simulated composite reflectivity in dBZ for
+forecast hours 1–48. It uses the same Weather+ access and rain-amount test as
+`rain1`. Each snapshot comes from the instantaneous REFC field in the HRRR
+file used for that hour's precipitation type. A missing field leaves that
+frame out of the manifest. The six-hour outlook never supplies radar frames.
+
+Where HRRR indicates liquid rain, we use the existing neighborhood rain
+multiplier as a small intensity correction. The [NWS rain relationship](https://www.weather.gov/tae/research-zrpaper)
+Z = 300 R^1.4 gives a relative change of 14 log10(multiplier) dBZ. This is a
+heuristic for a column maximum. We taper the change between 40 and 50 dBZ,
+preserve strong cores, and leave snow, ice and unclassified echoes alone.
+Without an AI multiplier we show the original HRRR composite. This layer
+has no independent reflectivity skill score.
+
 ## Stage 3 ensemble archive
 
 `ml/ensarchive.py`, run by `.github/workflows/ai-ens-archive.yml` four times a day.
@@ -94,3 +110,71 @@ as a small `missing` file so it isn't asked for again.
 Locally: `python -m ml.run ensarchive --data data --feeds gefs --runs 2026121000 --no-upload`.
 
 ECMWF data is CC BY 4.0: anything that shows numbers built from it shows the credit line.
+
+## Stage 3B: trust that follows each model's recent record
+
+`ml/mix3b.py` combines two independently trained forecasts for temperature, dew point and wind.
+The first contributes 60% and starts from corrected GFS, AIFS and NBM. The other contributes 40%
+and starts from raw GFS, AIFS and NBM. Each learns a correction to its own average. Both use IFS,
+HRRR, forecast weather, and local and national records of past errors, including the errors of
+their own starting averages. Neither reads the map position or calendar date directly.
+Each component caps dew point at temperature and floors wind at zero before blending.
+
+The record is kept against NOAA's hourly surface analysis (URMA), because that exists at every spot of
+the map and airport readings do not. `ml/record.py` keeps it on the 0.1 degree grid
+(`.github/workflows/ai-record.yml`, daily, files in the `ai-record` release) and `ml/mix3b_grid.py`
+runs the trees on the map inside the same whole-grid read the gust and cloud trees use.
+
+The test (`.github/workflows/ai-mix3b-train.yml`, Thursdays) is forward in time: the newest ten months
+in two-month windows, each forecast by trees that only saw runs started 8 days or more before the
+window; one airport in five is never shown to any trees, and the GFS correction used in the test never
+saw those airports or anything after the test began. The yardstick is the stage 1 recipe refitted the
+same way on the same rows. A field replaces the stage 1 number on the maps only if every gate holds
+(`gates` in `ml/mix3b.py`): at least 2% less miss at new places with the whole 90% range above zero,
+no lead group measurably worse, the known airports not measurably worse, still ahead since NOAA's NBM
+v5.0, ahead on the newest six weeks held out of all training, not measurably worse with any one model
+or the record missing. The ranges of stage 3A are straightened again around the 3B number and must
+pass their own checks on the 3B test's forecasts (`--b3` of `conftrain`). On those forecasts the check
+"places the range trees never saw" is a small slice (one set of two-week blocks at one airport in
+five, about 17 runs), where ranges that pass over the whole history can sit just outside 77-83%. So
+there each lead group passes when it is inside 77-83%, or no further from 80% than today's ranges
+are on the same rows plus half a point; the report prints both. The public report is
+`mix3b-v1.native-report.json` in the `ml-data` release.
+
+The two sets of trees and the held-out forecasts carry a shared build ID. The map requires matching
+range calibration, passing field and gust checks, and a record no more than two days old with at
+least five distinct runs in its window. The range comparison pairs finite forecasts by run, place
+and lead. If the data needed for a cell are missing, it keeps stage 1. The spot file's `mix3b` byte
+marks each field that actually changed (1 for temperature, 2 for dew point, 4 for wind).
+
+`AI_3B=shadow` (default) on the map job works 3B out and logs how far it is from stage 1 without putting it on
+the maps. `AI_3B=on` publishes eligible fields and `AI_3B=off` skips it. The map workflow reads it from the repository variable `AI_3B`
+(Settings, Variables), so 3B can be switched back to stage 1 without a code change.
+
+### Field selection on the map
+
+The two 3B treesets still blend 60/40. After that step, `ml/mix3b_policy.py`
+selects a number for each field, cell and hour. Stage 1 remains in the grid
+cells containing its training airports. A missing station list leaves the map
+on stage 1. Elsewhere, a stage 1 wind of 12 mph or more cannot be reduced.
+The map workflow defaults to stage 1 dew point, including after weekly retraining.
+Only setting the separate repository variable `AI_3B_DEWPOINT=on` permits
+3B dew point, subject to the master switch and all existing gates. The private
+rehearsal honors the same field switch. Training still evaluates all fields.
+When 3B dew point is enabled, keep the moister of the two forecasts during the first day,
+when history is incomplete, or when the candidate rises at least 5 degrees F
+above the lowest candidate in the preceding 24 hours of this same run.
+The final dew point stays at or below temperature. No verifying observations
+enter these decisions. Keeping more strong winds can also increase false alarms.
+
+Weekly checks still test the unmodified trees, then also test the selection.
+They evaluate the ranges on the selected forecasts with the original calibration
+where a field fell back. The spot flags identify only actual 3B values. Models
+trained before this selection step omit the old gain claims from the card.
+
+For a private rehearsal, dispatch `model-maps.yml` with `models=atmosai` and
+`test_only=true`. This tests the on path and checks the staged spot bytes for
+hours 12, 24 and 48. No Weather+ files are published or attached to the run.
+After changing the switch, redraw only `atmosai` with `force=true` to replace
+the current run immediately. The same procedure with `AI_3B=shadow` restores
+stage 1 while retaining comparison logs.

@@ -1,0 +1,52 @@
+name: AtmosDays AI stage 3B - test and train
+
+# Stage 3B (ml/mix3b.py): the mix whose trust in each model follows that model's 30-day record at the
+# place (kept against NOAA's surface analysis) and the weather. Every week this tests it forward in time
+# against the stage 1 recipe on the newest ten months (two-month windows, each forecast by trees that only
+# saw earlier runs; one airport in five never shown to any trees), writes the public report
+# (mix3b-v1.native-report.json) and trains the trees that ship. A field whose test fails a gate keeps the
+# stage 1 number on the maps. The trained trees are stored encrypted, like the mix.
+on:
+  schedule:
+    - cron: '47 10 * * 4'   # Thursdays, before the ranges are trained (they read this test's forecasts)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-mix3b-train
+  cancel-in-progress: false
+
+jobs:
+  train:
+    if: github.repository == 'eagleeyeinsights/atmosdays-model-maps'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: ml/requirements.txt
+      - run: pip install -r ml/requirements.txt
+      - name: Get the history, the airport readings and the place-learning model
+        run: |
+          mkdir -p data model
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D data --clobber -p 's2-*' -p 'truth-*' -p 'stations.json' -p 'obs-*.npz' -p 'mix-20*.npz' -p 'rf-*.npz' -p 'gfs-*.npz' -p 'local-v1.native.json.enc'
+          [ -n "$MODELS_UPLOAD_KEY" ] || { echo "no upload key here: nothing to train with"; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:MODELS_UPLOAD_KEY -in data/local-v1.native.json.enc -out model/local-v1.native.json
+          echo "files: $(ls data | wc -l)"
+      - name: Test and train
+        run: python -m ml.run mix3btrain --data data --model model/local-v1.native.json --out model/mix3b-v1.native.json --keep model
+      - name: Keep the results (trees encrypted)
+        run: |
+          gh release upload ml-data model/mix3b-v1.native-report.json model/mix3b-held.npz --clobber -R "$GITHUB_REPOSITORY"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:MODELS_UPLOAD_KEY -in model/mix3b-v1.native.json -out model/mix3b-v1.native.json.enc
+          gh release upload ml-data model/mix3b-v1.native.json.enc --clobber -R "$GITHUB_REPOSITORY"
