@@ -2442,13 +2442,15 @@ def past_runs(old, run, keep_runs):
     the run being replaced plus the ones it already listed, up to keep_runs in all."""
     out, seen = [], {run}
     prev = [{"run": old.get("run"), "hours": old.get("hours"), "fields": old.get("fields"),
-             "fieldHours": old.get("fieldHours")}] + list(old.get("past") or [])
+             "fieldHours": old.get("fieldHours"), "radarGrid": old.get("radarGrid")}] + list(old.get("past") or [])
     for p in prev:
         r = p.get("run")
         if not r or r in seen or not p.get("hours"):
             continue
         seen.add(r)
         out.append({"run": r, "hours": p["hours"], "fields": p.get("fields") or [], "fieldHours": p.get("fieldHours") or {}})
+        if p.get("radarGrid"):
+            out[-1]["radarGrid"] = p["radarGrid"]
     # Older manifests only listed run names in "keep", without hours: those runs can't be picked.
     return out[: max(0, keep_runs - 1)]
 
@@ -2602,7 +2604,7 @@ def map_list(maps, done, field_hours):
     return fields, fhours
 
 
-def render_model(model, run, hours, out_dir, upload, points=None, field_hours=None):
+def render_model(model, run, hours, out_dir, upload, points=None, field_hours=None, radar_grids=None):
     """Draws and uploads every hour. field_hours collects, per map, the hours that have a
     picture: a map with nothing to show for an hour (rain totals at hour 0, a field a
     file lacks) gets no picture, so the website and app skip that hour instead of
@@ -2624,10 +2626,27 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
             if out_dir:
                 p = os.path.join(out_dir, key)
                 os.makedirs(os.path.dirname(p), exist_ok=True)
-                with open(p, "wb") as f:
-                    f.write(data)
+                with open(p, "wb") as fh:
+                    fh.write(data)
             if upload:
                 send("PUT", f"/weather/models/upload/{key}", data, "image/webp")
+        # Same protected path and retention as radar. Keep the data layer
+        # out of the map picker and advertise only successful frame uploads.
+        if "radar" in pics and f.get("native_radar") and radar_grids is not None:
+            projection, data = f["native_radar"]
+            key = f"{model}/{run}/radargrid/{h:03d}.webp"
+            try:
+                if out_dir:
+                    p = os.path.join(out_dir, key)
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    with open(p, "wb") as fh:
+                        fh.write(data)
+                if upload:
+                    send("PUT", f"/weather/models/upload/{key}", data, "image/webp")
+                with lock:
+                    radar_grids[h] = projection
+            except Exception as e:  # noqa: BLE001
+                print(f"  {key}: using radar overview ({e!r})", flush=True)
         return h
 
     done = []
@@ -2686,7 +2705,8 @@ def main():
             hours = [h for h in spec["hours"] if h in pick] if pick else spec["hours"]
             points = {} if spec.get("points") else None
             field_hours = {}
-            done = render_model(model, run, hours, a.out, a.upload, points, field_hours)
+            radar_grids = {}
+            done = render_model(model, run, hours, a.out, a.upload, points, field_hours, radar_grids)
             print(f"{model}: {len(done)} hours in {time.time() - t0:.0f}s", flush=True)
             point_info = None
             if points:
@@ -2726,6 +2746,11 @@ def main():
         manifest["models"][model] = {"name": spec["name"], "run": run, "hours": sorted(done), "fields": fields,
                                      "fieldHours": fhours, "note": spec.get("note", ""),
                                      "bbox": list(ar), "ext": "webp", "past": past, "keep": [p["run"] for p in past]}
+        if radar_grids:
+            grid = radar_grids[min(radar_grids)]
+            manifest["models"][model]["radarGrid"] = {
+                "version": 1, "projection": grid, "ramps": {k: ramp for k, (_, ramp) in AI_RADAR.items()},
+                "hours": sorted(h for h, g in radar_grids.items() if g == grid)}
         if point_info:
             manifest["models"][model]["points"] = point_info
         for k in ("plan", "credit", "outlook"):
