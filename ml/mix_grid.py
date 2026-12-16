@@ -55,7 +55,11 @@ NOTE = ("AtmosDays AI combines forecasts from NOAA and ECMWF with trees trained 
         "our trees. Computer radar shows HRRR simulated composite reflectivity each hour through hour 48, "
         "with rain echoes adjusted toward our forecast where possible. Individual storms can shift in time and place. "
         "Thin green stripes: a shower is possible there, but the HRRR places none. The storm-nearby chance map reads the last four HRRR runs together, because one run's single storms are rarely in the right spot. Past 48 hours the rain maps "
-        "are a broad outlook: no model can place single storms that far ahead, so none are drawn, and the type comes from NOAA's blend. For the upper air pick another model.")
+        "are a broad outlook: no model can place single storms that far ahead, so none are drawn, and the type comes from NOAA's blend. Relative humidity uses the blended temperature and dew point. "
+        "Every six hours, upper-air maps and precipitable water use an equal blend of GFS and ECMWF AIFS. "
+        "Anomalies compare that blend with the 2000–2019 GEFS reforecast climate. Surface barbs combine "
+        "AtmosDays AI wind speed with the direction of the GFS and AIFS mean wind. The upper-air fields, "
+        "water vapor and wind direction are guidance from those models, not trained AtmosDays predictions.")
 # (The ECMWF credit goes with the model's "credit"; the website and app show it under the maps.)
 MAPS = ["ptype", "radar", "rain1", "stormnear", "temp", "feels", "dew", "wind", "gust", "sky", "mslp", "pop6", "rain6", "qpf", "snow6", "snow"]
 GC_MAPS = {"gust": "gust", "sky": "tcc", "mslp": "mslp"}  # map -> which gust/cloud test it needs (ml/gustcloud.py)
@@ -462,9 +466,8 @@ def draw(f, h):
         out["gust"] = picture(ar, colorize(to_pixels(f["gust"], ar), "gust"))
     if f.get("sky") is not None:
         out["sky"] = picture(ar, fill(to_pixels(f["sky"], ar), "sky"))
-    if f.get("mslp") is not None:
-        from render_models import mslp_pic
-        out["mslp"] = mslp_pic(ar, to_pixels(f["mslp"], ar), None, None, 6)  # lines and H/L only: the mix has no wind direction
+    # The standard renderer combines approved pressure with trained wind speed
+    # and the direction from the GFS/AIFS vector mean.
     for name, px, key, legend in (("rain6", "rain_px", "rain", "rain6"), ("qpf", "total_px", "total", "qpf")):
         v = detailed(f.get(px), f.get(key), ar)
         if v is not None:
