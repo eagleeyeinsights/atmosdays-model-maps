@@ -9,6 +9,28 @@ import render_models as rm
 from ml import gc_grid, mix_grid, rain_grid, storm_grid
 
 
+def test_native_zoom_preserves_grid_types_and_rain_adjustment():
+    z = np.array([[25, 25, 25, 25], [60, -10, 0, np.nan]], np.float32)
+    grid = rm.LambertGrid(z, 35, -97, 38.5, -97.5, 38.5, 38.5, 3000, 3000, 6371229)
+    kind = np.array([[1, 2, 3, 4], [1, 0, 0, 0]], np.uint8)
+    meta, raw = storm_grid.native_radar(grid, kind, np.full((290, 600), 2.))
+    pixels = np.asarray(Image.open(io.BytesIO(raw)))
+    assert (meta["nx"], meta["ny"], meta["dx"]) == (4, 2, 3000)
+    np.testing.assert_array_equal(pixels[..., 0], [[90, 82, 82, 82], [152, 12, 32, 0]])
+    np.testing.assert_array_equal(pixels[..., 1], kind)
+    assert z[0, 0] == 25
+
+
+def test_zoom_published_separately_from_map_picker(tmp_path):
+    spec = dict(rm.MODELS["atmosai"], fields=lambda *_: {"native_radar": ({"nx": 4}, b"grid")},
+                draw=lambda *_: {"radar": b"overview"})
+    grids, fields = {}, {}
+    with patch.dict(rm.MODELS, atmosai=spec):
+        rm.render_model("atmosai", "2024052506", [1], tmp_path, False, field_hours=fields, radar_grids=grids)
+    assert fields == {"radar": [1]} and grids == {1: {"nx": 4}}
+    assert (tmp_path / "atmosai/2024052506/radargrid/001.webp").read_bytes() == b"grid"
+
+
 def test_rain_adjustment_preserves_nonrain_and_strong_echoes():
     raw = np.array([25, 35, 45, 50, 67, -10, 0, np.nan, 25, 25, 25, 25, 25], np.float32)
     kind = np.array([1] * 9 + [2, 3, 4, np.nan])

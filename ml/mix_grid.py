@@ -387,7 +387,7 @@ def fields(run, h):
                 out["storm"] = storm_grid.hour(run, h, rain, ar, to_pixels)
                 out["maybe_px"] = storm_grid.possible(run, storm_grid.block(h), rain, ar, to_pixels)
                 try:
-                    out["refc"] = storm_grid.radar(out["storm"], h, rain, ar, to_pixels)
+                    out["refc"] = storm_grid.radar(out["storm"], h, rain, ar, to_pixels, detail=out)
                 except Exception as e:  # noqa: BLE001  missing radar must not cost the other storm maps
                     print(f"  atmosai {run} +{h}h: no computer radar ({e!r})", flush=True)
                 try:

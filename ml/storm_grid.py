@@ -79,14 +79,25 @@ def _hrrr_hour(run, h, ar, rain_only=False):
     spans = dict(idx_spans(get(url + ".idx").decode(), want))
     radar = spans.pop("refc", None)
     raw = ranges_get(url, spans)
-    g = {k: decode(v).sample(ar) for k, v in raw.items()}
+    g = {}
+    native_type = None
+    for k, msg in raw.items():
+        grid = decode(msg)
+        g[k] = grid.sample(ar)
+        # Preserve categorical flags before reprojection. Worst type wins,
+        # matching ptype_from. Only the hourly radar needs this extra byte.
+        if radar is not None and k in PTYPE_WANT and all(key in raw for key in PTYPE_WANT):
+            if native_type is None:
+                native_type = np.zeros(grid.values.shape, np.uint8)
+            code = {"crain": 1, "csnow": 2, "cicep": 3, "cfrzr": 4}[k]
+            np.maximum(native_type, code, out=native_type, where=grid.values >= 0.5)
     f32 = lambda v: None if v is None else v.astype(np.float32)  # noqa: E731  48 hours are kept: stay small
     if rain_only:
         return {"rate": f32(g["tp1"] / 25.4)}
     # Keep only the location. Totals, spot forecasts and scoring never need to
     # download REFC, and the hourly cache needn't hold 48 extra full-size grids.
     return {"rate": f32(g["tp1"] / 25.4), "ptype": f32(ptype_from(g)), "ltng": f32(g.get("ltng")),
-            "radar_source": (url, radar) if radar is not None else None}
+            "radar_source": (url, radar) if radar is not None else None, "native_type": native_type}
 
 
 def scaled(rate, scale):
@@ -118,14 +129,56 @@ def reflectivity(refc, ptype, scale):
     return out
 
 
-def radar(storm, h, rain, ar, to_pixels):
+def native_radar(grid, kind, scale):
+    """Lossless transport for the zoom viewer. No resizing or color mapping.
+    R = half dBZ + 32 counts (0 missing), G = surface type (0 unknown).
+    The projection is the one in the GRIB, with angles in radians.
+    """
+    import io
+    from PIL import Image
+    from scipy.ndimage import map_coordinates
+    from ml.mix_grid import GRID
+
+    z = grid.values.astype(np.float32)
+    ny, nx = z.shape
+    meta = {k: float(getattr(grid, k)) for k in ("dx", "dy", "radius", "lov", "n", "f", "rho0", "x0", "y0")}
+    meta.update(nx=nx, ny=ny)
+    if kind is None:
+        kind = np.zeros_like(z, dtype=np.uint8)
+    if scale is not None:
+        # Inverse Lambert at the raining cells only. Sample the same 6-hour
+        # neighborhood correction at cell centers, leaving all other types alone.
+        wet = (kind == WX["rain"]) & (z > 0) & (z < 50)
+        j, i = np.nonzero(wet)
+        x = grid.x0 + i * grid.dx
+        y = grid.rho0 - grid.y0 - j * grid.dy
+        lon = np.degrees(grid.lov + np.arctan2(x, y) / grid.n)
+        lat = np.degrees(2 * np.arctan((grid.radius * grid.f / np.hypot(x, y)) ** (1 / grid.n))) - 90
+        ij = [(lat - GRID["south"]) / GRID["step"], (lon - GRID["west"]) / GRID["step"]]
+        factor = map_coordinates(scale, ij, order=1, cval=np.nan)
+        z[wet] = reflectivity(z[wet], kind[wet], factor)
+    rgb = np.zeros((ny, nx, 3), np.uint8)
+    rgb[..., 0] = np.where(np.isfinite(z), np.clip(np.rint(z * 2) + 32, 1, 255), 0)
+    rgb[..., 1] = kind
+    buf = io.BytesIO()
+    Image.fromarray(rgb).save(buf, format="WEBP", lossless=True, method=2)
+    return meta, buf.getvalue()
+
+
+def radar(storm, h, rain, ar, to_pixels, detail=None):
     """Read the snapshot from the same HRRR file as the hour's precipitation type, including stand-ins."""
     from render_models import decode, ranges_get
     if not storm.get("radar_source"):
         return None
     url, span = storm["radar_source"]
-    refc = decode(ranges_get(url, {"refc": span})["refc"]).sample(ar).astype(np.float32)
+    grid = decode(ranges_get(url, {"refc": span})["refc"])
+    refc = grid.sample(ar).astype(np.float32)
     scale = (rain.get(block(h)) or {}).get("scale")
+    if detail is not None:
+        try:
+            detail["native_radar"] = native_radar(grid, storm.get("native_type"), scale)
+        except Exception as e:  # noqa: BLE001  keep the overview if a source changes projection
+            print(f"  radar detail +{h}h unavailable ({e!r})", flush=True)
     return reflectivity(refc, storm["ptype"], to_pixels(scale, ar) if scale is not None else None)
 
 
