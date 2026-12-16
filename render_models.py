@@ -2988,23 +2988,73 @@ def latest_file(check, every=12):
     return latest
 
 
-def eps_fields(run, h):
-    path = eps_path(run, h)
-    rows = (json.loads(line) for line in ec_get(path + ".index").splitlines() if line.strip())
-    spans = {int(x["number"]): (x["_offset"], x["_offset"] + x["_length"] - 1)
-             for x in rows if x.get("param") == "2t" and x.get("type") == "pf"}
+# A mean needs the same 50 perturbations for each variable. Use only
+# continuous quantities. An average of precipitation-type codes has no meaning.
+EPS_FIELDS = {key: name for key, name in EC_WANT.items()
+              if name in {"t2", "d2", "u10", "v10", "msl", "pwat", "gust", "tcc", "tp"}
+              or name in {f"{var}{p}" for p in LEVELS for var in ("z", "u", "v")}
+              or name in {"t500", "t700", "t850"}}
+
+
+def eps_index(rows, wanted):
+    """Group by variable, level and member. Never replace a missing member with a duplicate."""
+    grouped = {}
+    for row in rows:
+        key = EPS_FIELDS.get((row["param"], row.get("levelist")))
+        if key not in wanted or row.get("type") != "pf":
+            continue
+        start = row["_offset"]
+        grouped.setdefault(key, {})[int(row["number"])] = (start, start + row["_length"] - 1)
+    return {k: spans for k, spans in grouped.items() if set(spans) == set(range(1, 51))}
+
+
+def eps_mean(path, spans, freeze=False):
+    # Process one variable at a time per worker and sample after accumulating.
+    # A global 50-member stack of all fields would exceed the runner's memory.
+    total, frozen = 0, 0
     if set(spans) != set(range(1, 51)):
         raise ValueError("Incomplete ECMWF ensemble")
-    # Accumulate on the native grid before sampling the two statistics.
-    total, frozen = 0, 0
-    for raw in ranges_get(path + ".grib2", spans, fetch=ec_get).values():
+    for raw in ranges_get(path + ".grib2", spans, gap=65536, fetch=ec_get).values():
         grid = decode(raw)
         total = total + grid.values
-        frozen = frozen + (grid.values < 273.15)
+        if freeze:
+            frozen = frozen + (grid.values < 273.15)
     grid.values = total / 50
-    temp = k_to_f(grid.sample(area("na")))
-    grid.values = frozen * 2.0
-    return {"temp": temp, "freeze": grid.sample(area("na"))}
+    mean = grid.sample(area("na"))
+    if freeze:
+        grid.values = frozen * 2.0
+        return mean, grid.sample(area("na"))
+    return mean
+
+
+def eps_grids(run, h, wanted):
+    path = eps_path(run, h)
+    rows = (json.loads(line) for line in ec_get(path + ".index").splitlines() if line.strip())
+    groups = eps_index(rows, wanted)
+    # Fetch just the selected GRIB ranges. Each field has an independent accumulator.
+    def read(key):
+        return key, eps_mean(path, groups[key], key == "t2")
+
+    with cf.ThreadPoolExecutor(max_workers=5) as pool:
+        return dict(pool.map(read, groups))
+
+
+def eps_fields(run, h):
+    g = eps_grids(run, h, set(EPS_FIELDS.values()))
+    if "t2" not in g:
+        raise ValueError("Incomplete ECMWF ensemble temperature")
+    g["t2"], frozen = g["t2"]
+    out = standard_units(g)
+    if "tp" in g:
+        out["qpf"] = g["tp"] * 1000 / 25.4
+    return {**out, "temp": out["t2"], "freeze": frozen}
+
+
+def eps_tp(run, h):
+    if h > 144 and h % 6:
+        return None
+    g = eps_grids(run, h, {"tp"})
+    return g["tp"] * 1000 / 25.4 if "tp" in g else None
 
 
 def icon_url(run, h, field="T_2M"):
@@ -3062,6 +3112,12 @@ def icon_fields(run, h):
     if "total" in g:
         out["qpf"] = g["total"] / 25.4
     return {**out, "temp": out["t2"]}
+
+
+def icon_tp(run, h):
+    # ICON's global forecast files are at most three hours apart through day 7.
+    raw = get(icon_url(run, h, "TOT_PREC"))
+    return grib_values(raw)[_icon_index[run]] / 25.4
 
 
 def cfs_hours(run):
@@ -3235,7 +3291,13 @@ extend_maps("aigefs", UPPER + ["tempw", "tempwp"] + rain_keys(6, 384),
             "cloud cover, precipitation type or radar in these means.", 6)
 extend_maps("nbm", ["rh2", "dew", "deww", "tempw", "feels", "pwat", "rain12", "rain24", "rain48", "rain120", "qpf"],
             "National Blend of Models. Surface forecasts and six-hour rain amounts. No pressure-level forecasts.", 6)
-extend_maps("icon", UPPER + SURFACE + MOISTURE + rain_keys(6, 180),
+extend_maps("eps", UPPER + SURFACE + MOISTURE + rain_keys(3, 360),
+            "Means of 50 ECMWF ensemble members. Freezing probability counts members below freezing. "
+            "Wind barbs show the mean vector. Humidity and feels-like values use the mean conditions. "
+            "No composite radar or single precipitation type. Short rain windows depend on the available start time.")
+MODELS["eps"]["qpf_at"] = eps_tp
+MODELS["icon"]["qpf_at"] = icon_tp
+extend_maps("icon", UPPER + SURFACE + MOISTURE + rain_keys(3, 180),
             "DWD ICON, resampled and colored by AtmosDays. Maps every six hours through 180 hours.")
 extend_maps("cfsv2", ["rh2", "tempw", "dew", "deww", "sky", "pwat"],
             "CFSv2 member 01 monthly averages. Humidity and dew point are estimated from monthly means. "

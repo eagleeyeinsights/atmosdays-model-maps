@@ -78,8 +78,32 @@ class StdMaps(unittest.TestCase):
         self.assertNotIn("b500", f)
         self.assertEqual(rm.std_maps(None, {"t500": 2, "z500": 550}, None, {"t500"}), {})
 
+    def test_eps_requires_all_perturbations_for_each_level(self):
+        rows = [dict(param="gh", levelist=str(p), type="pf", number=str(m), _offset=m, _length=1)
+                for p in (500, 700) for m in range(1, 51)]
+        groups = rm.eps_index(rows[:-1] + [rows[0], dict(rows[-1], type="cf")], {"z500", "z700"})
+        self.assertEqual(list(groups), ["z500"])
+        self.assertEqual(len(groups["z500"]), 50)
+        self.assertIsNone(rm.eps_tp("2026121600", 147))
+        with self.assertRaises(ValueError):
+            rm.eps_mean("unused", {1: (0, 1)})
+
+    def test_eps_means_and_freeze_probability(self):
+        from unittest.mock import patch
+        class Sample:
+            def __init__(self, value):
+                self.values = np.array([value], dtype=float)
+            def sample(self, ar):
+                return self.values
+        spans = {m: (m, m) for m in range(1, 51)}
+        values = {m: 270 if m <= 10 else 280 for m in spans}
+        with patch.object(rm, "ranges_get", return_value=values), patch.object(rm, "decode", side_effect=Sample):
+            mean, frozen = rm.eps_mean("unused", spans, freeze=True)
+        self.assertEqual(float(mean[0]), 278)
+        self.assertEqual(float(frozen[0]), 20)
+
     def test_menu_coverage(self):
-        for model in ("rap", "woofnam", "gfs", "ecmwf", "aigfs", "aifs", "aigefs", "gefs", "icon"):
+        for model in ("rap", "woofnam", "gfs", "ecmwf", "aigfs", "aifs", "aigefs", "gefs", "icon", "eps"):
             self.assertTrue(set(rm.UPPER) <= set(rm.MODELS[model]["maps"]), model)
         for model in ("hrrr", "hrrr18", "rrfs"):
             self.assertIn("jet300", rm.MODELS[model]["maps"])
