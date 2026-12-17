@@ -205,6 +205,10 @@ LEGENDS = {
         [1, "#bae6fd"], [2, "#22c55e"], [4, "#facc15"], [8, "#f97316"], [12, "#dc2626"], [20, "#86198f"]], "note": "Over 1: rotating storms favored"},
     "prob": {"label": "Chance among the model runs", "unit": "%", "stops": PROB_STOPS},
     "chance": {"label": "Chance", "unit": "%", "stops": PROB_STOPS},
+    "trange": {"label": "Likely temperature range width", "unit": "°F",
+               "stops": [[0, "#173b70"], [4, "#238992"], [8, "#92d2b1"], [12, "#f9d870"],
+                         [16, "#f18542"], [22, "#ad3053"]],
+               "note": "Wider means less certain. Blank areas have no range. Before local adjustments."},
     "spread": {"label": "How much the GEFS runs disagree at 500 mb (spread)", "unit": "m", "stops": [
         [10, "#e0f2fe"], [20, "#93c5fd"], [30, "#facc15"], [45, "#f97316"], [60, "#dc2626"], [90, "#86198f"]],
         "note": "Lines: average 500 mb height, dam. More spread = less certain"},
@@ -293,6 +297,7 @@ FIELD_NAMES = {
 # Names that read better with the full set next to them (precip and NBM's rain6 are both
 # the 6-hour total, so switching between them keeps the map).
 FIELD_NAMES.update({
+    "trange": "Temperature uncertainty (range width)",
     "h200": "200 mb: heights and wind", "h300": "300 mb: heights and wind",
     "jet300": "300 mb: heights and wind", "gust": "10 m wind gusts",
     "precip": "Rain, 6 hours", "rain6": "Rain, 6 hours", "qpf": "Rain, total since the run started",
@@ -308,7 +313,7 @@ FIELD_LEGEND = {"precip": "precip", "storms40": "prob", "rotation": "prob", "hea
                 "pop6": "chance", "tstm": "chance", "stormnear": "chance", "spread500": "spread", "ice6": "ice", "feels": "temp"}
 
 # Below these values the map stays see-through.
-FADE = {"temp": None, "precip": (0.005, 0.02), "wind": (5, 15), "upper": (66, 70), "radar": (4, 6),
+FADE = {"trange": None, "temp": None, "precip": (0.005, 0.02), "wind": (5, 15), "upper": (66, 70), "radar": (4, 6),
         "rain1": (0.005, 0.015), "rain6": (0.005, 0.02), "gust": (10, 20), "uh": (15, 30), "prob": (5, 12),
         "dew": None, "cape": (100, 300), "qpf": (0.005, 0.03), "snow": (0.05, 0.3), "hail": (0.2, 0.3), "ltng": (0.02, 0.08),
         "jet200": (66, 70), "jet300": (66, 70), "wind500": (15, 22), "vort": (10, 14), "rh700": (60, 75), "t850": None,
@@ -2921,7 +2926,7 @@ MAP_GROUPS = [
     ("Upper air", ["upper", "jet250", "h200", "h300", "jet300", "h500w", "h500", "t500", "h700w", "h700", "t700", "h850w",
                    "h850"]),
     ("Anomalies", ["z500a", "t850a"]),
-    ("Chances", ["stormnear", "storms40", "rotation", "heavy", "rain24half", "rain24one", "freeze", "pfrzra", "wind25",
+    ("Chances", ["trange", "stormnear", "storms40", "rotation", "heavy", "rain24half", "rain24one", "freeze", "pfrzra", "wind25",
                  "wind34", "fog", "spread500"]),
 ]
 MAP_ORDER = [k for _, keys in MAP_GROUPS for k in keys]
@@ -3790,6 +3795,14 @@ def main():
         # Publish after each model so a slow or failed model doesn't hold the others back.
         if a.upload:
             publish(model, manifest)
+            if model == "atmosai":
+                issued_at = dt.datetime.now(dt.timezone.utc)
+                try:
+                    from ml.issued import capture
+                    capture(manifest["models"][model], data if point_info else None, points, issued_at)
+                except Exception as exc:
+                    # A verification outage must not undo a successful forecast publication.
+                    print(f"::warning::Verification receipt failed for {run} ({type(exc).__name__})")
     if a.out:
         os.makedirs(a.out, exist_ok=True)  # nothing drawn (no new run) leaves no folder yet
         with open(os.path.join(a.out, "manifest.json"), "w") as f:
