@@ -61,9 +61,9 @@ NOTE = ("AtmosDays AI combines forecasts from NOAA and ECMWF with trees trained 
         "AtmosDays AI wind speed with the direction of the GFS and AIFS mean wind. The upper-air fields, "
         "water vapor and wind direction are guidance from those models, not trained AtmosDays predictions.")
 # (The ECMWF credit goes with the model's "credit"; the website and app show it under the maps.)
-MAPS = ["ptype", "radar", "rain1", "stormnear", "temp", "feels", "dew", "wind", "gust", "sky", "mslp", "pop6", "rain6", "qpf", "snow6", "snow"]
+MAPS = ["trange", "ptype", "radar", "rain1", "stormnear", "temp", "feels", "dew", "wind", "gust", "sky", "mslp", "pop6", "rain6", "qpf", "snow6", "snow"]
 GC_MAPS = {"gust": "gust", "sky": "tcc", "mslp": "mslp"}  # map -> which gust/cloud test it needs (ml/gustcloud.py)
-NEEDS = {"temp": ["t_f"], "dew": ["td_f"], "wind": ["ws_mph"], "feels": ["t_f", "td_f", "ws_mph"]}
+NEEDS = {"trange": ["t_f"], "temp": ["t_f"], "dew": ["td_f"], "wind": ["ws_mph"], "feels": ["t_f", "td_f", "ws_mph"]}
 RAIN_MAPS = {"pop6": "chance", "rain6": "amount", "qpf": "amount", "ptype": "amount", "radar": "amount",
              "rain1": "amount", "stormnear": "amount", "snow6": "amount", "snow": "amount"}  # map -> which rain test it needs
 
@@ -340,9 +340,12 @@ def with_ranges(run, h, g, pa, log=print):
                         for k in ("t", "td", "ws", "gust", *ranges):
                             trial[k] = np.where(revert, old.get(k, np.nan), trial[k])
                         trial["mix3b"][revert] = 0
+                        trial["_fallback"] = "range-check"
                         return trial
+                g["_fallback"] = "missing-calibration"
                 log(f"  atmosai {run} +{h}h: missing 3B ranges, keeping stage 1")
     except Exception as e:
+        g["_fallback"] = "3b-error"
         log(f"  atmosai {run} +{h}h: no 3B ({e!r})")
     try:
         return finish(g)
@@ -452,6 +455,28 @@ def type_pic(ar, storm):
     return picture(ar, ptype_rgba(storm["ptype"], storm["rate"]), lines, sharp=True)
 
 
+def temperature_width(f):
+    """Width of the grid card's printed range. Use the same quantization as points_bytes."""
+    if any(f.get(k) is None for k in ("t", "tlo", "thi")):
+        return None
+    lo, hi = (np.minimum(254, np.rint(f[k] * GRID["scales"][k])) for k in ("tlo", "thi"))
+    t = np.rint(f["t"] + GRID["offsets"]["t"])
+    valid = (t >= 0) & (t <= 254) & (lo >= 0) & (hi >= 0)
+    # Fifths cannot land on a half degree. Round the two ends independently.
+    return np.where(valid, np.rint(lo / 5) + np.rint(hi / 5), np.nan)
+
+
+def range_pixels(width, ar):
+    """Nearest cell like the spot reader. Never interpolate through missing forecasts."""
+    r = np.floor((ar.lats - GRID["south"]) / GRID["step"] + .5).astype(int)
+    c = np.floor((ar.lons - GRID["west"]) / GRID["step"] + .5).astype(int)
+    ny, nx = width.shape
+    px = width[np.ix_(r.clip(0, ny-1), c.clip(0, nx-1))]
+    px[(r < 0) | (r >= ny)] = np.nan
+    px[:, (c < 0) | (c >= nx)] = np.nan
+    return px
+
+
 def draw(f, h):
     from render_models import ai_radar_pic, area, colorize, fill, picture, temp_pic
     ar = area("conus")
@@ -460,6 +485,9 @@ def draw(f, h):
         t, td, ws = (to_pixels(f[k], ar) for k in ("t", "td", "ws"))
         out = {"temp": temp_pic(ar, t), "dew": picture(ar, fill(td, "dew")), "wind": picture(ar, colorize(ws, "wind")),
                "feels": temp_pic(ar, feels_like(t, td, ws))}
+    width = temperature_width(f) if h in HOURS else None
+    if width is not None and np.isfinite(width).any():
+        out["trange"] = picture(ar, colorize(range_pixels(width, ar), "trange"))
     if f.get("pop") is not None:
         out["pop6"] = picture(ar, fill(to_pixels(f["pop"], ar), "chance"))
     if f.get("gust") is not None:

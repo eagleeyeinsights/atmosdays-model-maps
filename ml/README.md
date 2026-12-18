@@ -178,3 +178,77 @@ hours 12, 24 and 48. No Weather+ files are published or attached to the run.
 After changing the switch, redraw only `atmosai` with `force=true` to replace
 the current run immediately. The same procedure with `AI_3B=shadow` restores
 stage 1 while retaining comparison logs.
+
+## Checking published ranges
+
+After a successful AtmosDays AI publication, the map job reads the final spot
+bytes at 192 fixed US airport cells. The website stores the first 00Z and 12Z
+receipts in private model storage. No backfill can reproduce the original
+publication time. An upload failure warns without changing the forecast.
+The first recorded version wins even if the same cycle is later redrawn.
+No customer locations are collected.
+
+- Deploy the companion website change first. Keep the existing upload key,
+  Weather+ lock, field selection and training jobs. No new secret or database
+  migration. After a normal publication, check for a grid and eight probe
+  cards via the authenticated verification interface. Do not print the
+  responses in public Actions or add them to a release.
+- The fixed panel in `verification_sites.json` uses 96 training airports and
+  96 other METAR locations from the NOAA Aviation Weather Center station
+  catalog. Recheck cell membership against each run's training file.
+  An unavailable list yields "unknown". These are monitoring locations,
+  not evidence that all regions or climates perform equally well.
+- In Weather+ select AtmosDays AI, Chances, Temperature uncertainty. Width
+  is the difference between the two printed endpoints before local tuning.
+  The 0.1° grid uses nearest cells. No range means no data, never zero width.
+  Inspect the actual leads offered by the manifest. This does not predict the
+  direction of the miss or change the temperature.
+- Every Tuesday the verification workflow checks the most recent complete
+  Monday–Sunday issue week after allowing seven forecast days and one extra
+  day for observations. It can also be run manually with the first date.
+  On a fresh installation earlier weeks have no receipts. Empty samples fail
+  visibly. Missing runs and cards, already-valid times, incomplete windows and
+  missing observations stay separate. No fallback replaces a missing range.
+- The workflow summary contains aggregate scores. The authenticated report
+  includes station and group breakdowns. For replay with the existing model
+  upload credentials, use `python -m ml.verify --week YYYY-MM-DD` locally.
+  Omit `--publish` to avoid writes. Keep verification-report.json private.
+  Re-scoring a published week refreshes the observation and report files,
+  never the original forecast. Preserve the observation version before a
+  formal comparison. Include the second winter in seasonal review.
+
+Routine Iowa Environmental Mesonet airport reports are matched to the nearest
+UTC hour within 30 minutes. Temperature and dew point use °F, wind uses mph.
+Gusts use NOAA URMA analysis at the sample coordinates. Each interval is
+inclusive. The 80% score is width plus ten times the distance outside the
+interval. Lower is better. Coverage uses only paired observations with a
+range. MAE uses all paired points. A tier with few cases is inconclusive.
+Interpolated hours, local daytime highs, the following overnight lows, wind
+maxima and the maximum of six-hour gusts are estimates. Their checks are
+separate. The daily comparison uses complete hourly observations within
+the displayed window. It does not measure extremes between readings.
+
+### Comparing a future pattern model
+
+Before scoring, assign every run of a weather event to the same event ID.
+Save the shadow forecast in the grid receipt schema with its real issue
+time. Use only forecasts produced without the verifying observations.
+In a private directory prepare a JSON list like this, one entry per start.
+
+```json
+[{"week":"2027010400","run":"2027010412","event":"front-1","candidate":"shadow-2027010412.json"}]
+```
+
+Run `python -m ml.compare_issued design.json --metric range --field t`.
+The tool rejects changed point values in a range test. It reports paired
+interval scores, coverage by lead and the gain with a 90% interval from
+5,000 resamples of whole events. Use `--metric point` for MAE and
+`--group training` for the separate familiar-cell check. Never select a
+winner by deleting difficult cases. Check exclusions and hold new decisions
+when observations are sparse or events overlap.
+
+Require 77–83% coverage at each lead and ordered confidence errors. Look for
+a lower interval score with a positive lower gain bound. For point changes
+require at least 2% lower MAE at unfamiliar cells, a positive lower bound
+and all existing seven-day tests. Retain separate dew point checks. This
+diagnostic cannot switch on a candidate or replace the release tests.
