@@ -252,3 +252,57 @@ a lower interval score with a positive lower gain bound. For point changes
 require at least 2% lower MAE at unfamiliar cells, a positive lower bound
 and all existing seven-day tests. Retain separate dew point checks. This
 diagnostic cannot switch on a candidate or replace the release tests.
+
+## Stage 3C regional patterns and dew point
+
+Both replays are offline. The published temperature ranges and original dew
+point remain in use. Nothing in the map, training or verification workflows
+loads these candidates. Keep fitted trees and airport-level files private.
+
+### Regional error model
+
+Run `python -m ml.pattern_review REPLAY.npz DATA AIR` with the 91-start
+March–November 2026 forward replay, the corresponding Stage 2 and GEFS files,
+and the directory of monthly AIFS ensemble archives. The replay needs
+`init_utc_hours`, `lead_hours`, `lat`, `lon`, `held_out`, `fields`,
+`observed`, `stage1` and `blend`. The last three are arrays of start, lead,
+airport and field in °F, °F and mph. Preserve the ordering of the 406 airports.
+Both fits use the same temperature forecast and the same NBM gust input
+because the replay does not contain the original point gust.
+
+The candidate adds same-cycle jet speed, 500 hPa height and curvature,
+850 hPa temperature gradients, pressure and moisture changes, and broad
+geographic regions. The two-degree grid characterizes the surrounding
+weather. It does not resolve terrain or individual storms. Moisture uses
+GEFS precipitable water and forecast dew point. No 700 hPa humidity was
+assumed. Weather regimes are diagnostics and may overlap.
+
+Train through July 13. Calibrate July 22–August 24. Exclude every fifth
+airport from both. Test five separated periods beginning September 2, with
+four starts spaced three days apart per period and no overlapping valid
+hours across periods. Resample whole periods 5,000 times. Require the 90%
+interval for gain in the 80% interval score to be positive, each lead group
+to cover 77–83%, and error to increase as confidence decreases. The score
+improved 0.26% at withheld airports, with a 90% interval from −0.24% to
++0.76%. Coverage was 74.91%. The experimental ranges fail the release
+criteria. These matched historical fits do not measure current service accuracy.
+
+### Dew point
+
+Run `python -m ml.dew_review HISTORY DATA` with the frozen 336-run
+`history.npz` (the arrays from `mix3b.load_history`, plus `lats` and
+`lons`, with `A` stored separately in `A.npy`) and the corresponding
+GFS and reforecast training archive. The full refit needs substantial RAM.
+Use the archive order and the same held-out airport split as above.
+
+The model learns only from earlier starts with an eight-day gap. The
+reference and direct 60/40 candidate share the same selected temperature
+ceiling. Every start in each of the three 2025 windows in `dew_review.BLOCKS`
+stays together. These periods were excluded from the new fits and outside
+the documented dew point tests. They had appeared in prior training data.
+They are not prospective forecasts. Three blocks give limited precision.
+
+The 0.83% improvement failed the 2% requirement and the 90% lower bound
+was negative. Error increased 6.16% during rapid drying and 2.09% without
+IFS. Later-era checks cannot be established from these dates. No range
+refit or rollout is warranted. Treat these test periods as used.
