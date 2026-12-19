@@ -53,7 +53,7 @@ ECMWF_AWS = "https://ecmwf-forecasts.s3.amazonaws.com"
 GEFS_AWS = "https://noaa-gefs-pds.s3.amazonaws.com"
 AIGEFS_AWS = "https://noaa-nws-graphcastgfs-pds.s3.amazonaws.com/EAGLE_ensemble"
 NOMADS = "https://nomads.ncep.noaa.gov/pub/data/nccf/com"
-CREDIT = "Contains ECMWF AIFS ENS and IFS ENS data, © ECMWF, CC BY 4.0. NOAA GEFS, AIGEFS and HGEFS data are public domain."
+CREDIT = "Contains ECMWF AIFS ENS and IFS ENS data, © ECMWF, CC BY 4.0. NOAA GEFS, EAGLE, AIGEFS and HGEFS data are public domain."
 
 ARCHIVE_START = dt.date(2026, 12, 11)  # every run from here on; before it, the stage 2 days only
 MPH = 2.23694
@@ -275,7 +275,10 @@ def chances_from(rows, lats, lons):
     out = {}
     for p, steps in by.items():
         keys = sorted(steps, key=window)
-        vals = np.stack([np.clip(np.rint(at(steps[k], lats, lons)), 0, 100) for k in keys]).astype(np.uint8)
+        raw = np.stack([at(steps[k], lats, lons) for k in keys])
+        if not np.isfinite(raw).all():
+            raise ValueError(f"missing probability in {p}")
+        vals = np.clip(np.rint(raw), 0, 100).astype(np.uint8)
         out[p] = (vals, np.array(keys))
     return out
 
@@ -462,13 +465,17 @@ def aigefs_member(run, m, h, lats, lons):
 
 
 def aigefs_run(run, lats, lons, log=print, workers=16):
+    # A missing cycle should cost one probe, not almost two thousand requests.
+    if dt.datetime.now(dt.timezone.utc) - dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc) < dt.timedelta(hours=72):
+        if aigefs_member(run, AIGEFS_MEMBERS-1, LEADS_AIGEFS[-1], lats[:1], lons[:1])[2] is None:
+            raise Missing(run)
     M = np.full((AIGEFS_MEMBERS, len(LEADS_AIGEFS), len(AI_VARS), len(lats)), np.nan, dtype=np.float32)
     jobs = [(m, h) for m in range(AIGEFS_MEMBERS) for h in LEADS_AIGEFS]
     with cf.ThreadPoolExecutor(max_workers=workers) as pool:
         for m, h, o in pool.map(lambda j: aigefs_member(run, j[0], j[1], lats, lons), jobs):
             if o is not None:
                 M[m, LEADS_AIGEFS.index(h)] = o
-    have = np.isfinite(M[:, :, 0, 0]).sum(0)  # members per lead
+    have = np.isfinite(M).all(axis=(2, 3)).sum(0)  # complete members per lead
     if have.max() == 0:
         raise Missing(run)
     return aigefs_pack(M, have)

@@ -3512,7 +3512,7 @@ def atmosai_map_fields(run, h, ar, f, pics):
     return out
 
 
-def render_model(model, run, hours, out_dir, upload, points=None, field_hours=None, radar_grids=None):
+def render_model(model, run, hours, out_dir, upload, points=None, field_hours=None, radar_grids=None, storms=None):
     """Draws and uploads every hour. field_hours collects, per map, the hours that have a
     picture: a map with nothing to show for an hour (rain totals at hour 0, a field a
     file lacks) gets no picture, so the website and app skip that hour instead of
@@ -3582,6 +3582,14 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
             if numbers:
                 pics["numbers"] = numbers
         save(h, pics)
+        if storms is not None and "rain1" in pics and f.get("storm") is not None:
+            try:
+                from ml.storm_verification import frame
+                snapshot = frame(f, pics, ar)
+                with lock:
+                    storms[str(h)] = snapshot
+            except Exception as exc:
+                print(f"::warning::Storm verification sample +{h} unavailable ({type(exc).__name__})")
         # Same protected path and retention as radar. Keep the data layer
         # out of the map picker and advertise only successful frame uploads.
         if "radar" in pics and f.get("native_radar") and radar_grids is not None:
@@ -3725,6 +3733,10 @@ def main():
             if (old.get("run") or "") > run or (old.get("run") == run and not a.force):
                 print(f"{model}: run {run} is already up")
                 continue
+            # Wait until after the duplicate-run check, and use the actual selected cycle.
+            if model == "atmosai" and os.getenv("AI_3D_PACKAGE"):
+                from ml.phase3d_grid import prepare_run
+                prepare_run(run)
             print(f"{model}: drawing run {run}", flush=True)
             t0 = time.time()
             available = spec["hours"](run) if callable(spec["hours"]) else spec["hours"]
@@ -3734,7 +3746,8 @@ def main():
             points = {} if spec.get("points") else None
             field_hours = {}
             radar_grids = {}
-            done = render_model(model, run, hours, a.out, a.upload, points, field_hours, radar_grids)
+            storms = {} if model == "atmosai" and run[-2:] in ("00", "12") else None
+            done = render_model(model, run, hours, a.out, a.upload, points, field_hours, radar_grids, storms)
             print(f"{model}: {len(done)} hours in {time.time() - t0:.0f}s", flush=True)
             point_info = None
             if points:
@@ -3765,6 +3778,27 @@ def main():
             print(f"{model}: FAILED: {e!r}", flush=True)
             failed.append(model)
             continue
+        extension = None
+        if model == "atmosai" and point_info and not pick and os.getenv("AI_3D_GRID"):
+            try:
+                from ml.phase3d_grid import publish_extension
+                def save_extended(h, pics):
+                    for field, image in pics.items():
+                        ar = area("conus")
+                        check_frame(image,(ar.width, ar.height))
+                        key = f"atmosai/{run}/{field}/{h:03d}.webp"
+                        if a.out:
+                            path = os.path.join(a.out,key)
+                            os.makedirs(os.path.dirname(path),exist_ok=True)
+                            with open(path,"wb") as dest:
+                                dest.write(image)
+                        if a.upload:
+                            send("PUT",f"/weather/models/upload/{key}",image,"image/webp")
+                extension = publish_extension(run,a.out,a.upload,save_extended,field_hours)
+                if extension:
+                    done.extend(extension[0]["hours"])
+            except Exception as exc:
+                print(f"::warning::Retaining weekly coverage ({type(exc).__name__})")
         past = past_runs(old, run, spec.get("keep", KEEP_RUNS))
         ar = AREAS[spec["area"]][0]
         fields, fhours = map_list(spec["maps"], done, field_hours)
@@ -3777,6 +3811,8 @@ def main():
         manifest["models"][model] = {"name": spec["name"], "run": run, "hours": sorted(done), "fields": fields,
                                      "fieldHours": fhours, "note": spec.get("note", ""),
                                      "bbox": list(ar), "ext": "webp", "past": past, "keep": [p["run"] for p in past]}
+        if extension:
+            manifest["models"][model]["extended"] = extension[0]
         if radar_grids:
             grid = radar_grids[min(radar_grids)]
             manifest["models"][model]["radarGrid"] = {
@@ -3799,7 +3835,7 @@ def main():
                 issued_at = dt.datetime.now(dt.timezone.utc)
                 try:
                     from ml.issued import capture
-                    capture(manifest["models"][model], data if point_info else None, points, issued_at)
+                    capture(manifest["models"][model], data if point_info else None, points, issued_at, storms, extension)
                 except Exception as exc:
                     # A verification outage must not undo a successful forecast publication.
                     print(f"::warning::Verification receipt failed for {run} ({type(exc).__name__})")

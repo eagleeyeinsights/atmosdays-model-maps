@@ -276,6 +276,8 @@ def _whole_run(run, pa, log):
     out, total, snow_total = {}, np.zeros((ny, nx)), np.zeros((ny, nx))
     # A cell that misses a 6-hour piece (fewer than 3 forecasts had it) gets no running total from then
     # on: adding nothing for the gap would show a total that is too low with no sign of it.
+    from ml import phase3d_grid
+    prepared = phase3d_grid.prepared(run, pa, log)
     gap, snow_gap = np.zeros((ny, nx), bool), np.zeros((ny, nx), bool)
     for li, h in enumerate(LEADS):
         Xh = X[li * n:(li + 1) * n]
@@ -284,13 +286,21 @@ def _whole_run(run, pa, log):
         # the trees' typical amount -> the amount to expect, so totals add up to what is measured
         every = expected_amount(np.maximum(ab.predict(Xh), 0) ** 2, amount_cal, h) / 25.4
         pop[blank], every[blank] = np.nan, np.nan
+        # Only the displayed six-hour probability can change. Keep the previously
+        # verified amount, running totals, phase, and storm products on their own path.
+        display = phase3d_grid.rain(prepared, h, Xh, pop, log)
+        changed = display is not pop
         pop, every = np.clip(smooth(pop, ny, nx), 0, 100), smooth(every, ny, nx)
         # Nothing is drawn where rain is unlikely, on the 6-hour maps and in the running total: keeping
         # those small amounts painted a trace of rain over every dry region by the end of the week.
         amt = shown_amount(pop, every)
         gap |= ~np.isfinite(amt)
         total = total + np.nan_to_num(amt)
-        out[h] = {"pop": pop, "rain": amt, "total": np.where(gap, np.nan, total), "nbm_rain": nbm[h][0], "nbm_pop": nbm[h][1]}
+        chance = (np.clip(smooth(display, ny, nx), 0, 100)
+                  if prepared and 48 < h <= 120 else pop)
+        out[h] = {"pop": chance, "rain": amt, "total": np.where(gap, np.nan, total), "nbm_rain": nbm[h][0], "nbm_pop": nbm[h][1]}
+        if prepared and 48 < h <= 120 and display is not None and changed:
+            out[h]["priorPop"] = pop
         k = kinds.get(h) or {}
         # Snow isn't learned yet (that needs a winter of measured snowfall): the snow maps and the
         # spot file's snow are NOAA's blended snowfall (NBM ASNOW) and nothing else, so the "NOAA

@@ -388,6 +388,8 @@ def later_score(pop, amt_in, y_mm, nbm_mm, nbm_pop, init, lead, place):
             rep["byLead"][lab] = {"n": int(m.sum()), "chance": {"mix": brier(pop[m] / 100, wet[m]), "nbm": brier(nbm_pop[m] / 100, wet[m])},
                                   "amountRmseIn": {"mix": _rmse(amt_in[m] - fell[m]), "nbm": _rmse(nbm[m] - fell[m])},
                                   "averageIn": {"mix": _avg(amt_in[m]), "fell": _avg(fell[m]), "nbm": _avg(nbm[m])}}
+            if z <= 48:
+                rep["byLead"][lab]["reliability"] = reliability(pop[m] / 100, wet[m])
     rep["chance"] = {"mix": brier(pop / 100, wet), "nbm": brier(nbm_pop / 100, wet)}
     rep["reliability"] = reliability(pop / 100, wet)
     rep["averageIn"] = {"mix": _avg(amt_in), "fell": _avg(fell), "nbm": _avg(nbm)}

@@ -473,7 +473,15 @@ def load_obs(data, n_air):
     if not parts:
         raise FileNotFoundError("no obs-YEAR.npz (airport readings) in " + data)
     O = np.concatenate(parts)
+    from ml.station_identity import usable_rows
     O = O[O[:, 0] < n_air]
+    inventory = os.path.join(data, "stations.json")
+    if os.path.exists(inventory):
+        import json
+        with open(inventory) as fh:
+            O = usable_rows(O, json.load(fh))
+    elif n_air >= 406:
+        raise FileNotFoundError("Airport observations require matching stations.json")
     h0, h1 = int(O[:, 1].min()), int(O[:, 1].max())
     T = np.full((h1 - h0 + 1, n_air, 3), np.nan, dtype=np.float32)
     T[(O[:, 1] - h0).astype(np.int64), O[:, 0].astype(np.int64)] = O[:, 2:5]

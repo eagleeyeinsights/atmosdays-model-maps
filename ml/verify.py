@@ -56,7 +56,8 @@ def airports(sites, begin, end):
     for i, day in enumerate([begin, end], 1):
         opts.update({k+str(i): getattr(day, k) for k in ("year", "month", "day")})
     out = {}
-    ids = sorted(sites)
+    from ml.station_identity import RETIRED
+    ids = sorted(set(sites) - RETIRED)
     for i in range(0, len(ids), 24):
         opts["station"] = [s[1:] for s in ids[i:i+24]]
         url = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?" + urllib.parse.urlencode(opts, doseq=True)
@@ -66,7 +67,7 @@ def airports(sites, begin, end):
                 with urllib.request.urlopen(url, timeout=90) as r:
                     batch = readings(r.read().decode())
                 if batch:
-                    out.update(batch)
+                    out.update({k: v for k, v in batch.items() if k[0] not in RETIRED})
                     break
             except urllib.error.HTTPError as exc:
                 if exc.code == 429:
@@ -137,19 +138,23 @@ class Report:
         lead = lead or int((when - start(run))/HOUR)
         for axis, name in (("total", "all"), ("tier", tier or "unrated"), ("lead", lead),
                            ("cycle", run[-2:]+"Z"), ("season", season), ("group", site["group"]),
-                           ("day", min(7, math.ceil(lead/24)))):
+                           ("day", min(10, math.ceil(lead/24)))):
             self.stats[product, field, axis, str(name)].update(counts)
 
     def grid(self, receipt):
         run, issued = receipt["run"], parse(receipt["issued"])
         self.availability["published"] += 1
+        from ml.station_identity import RETIRED
         for sid, site in receipt["sites"].items():
+            if sid in RETIRED:
+                continue
             for row in site["rows"]:
                 when = parse(row["valid"])
                 obs = self.obs.get((sid, when), {})
                 if when > issued and "t" in obs and row["t"] is not None and site["card"]:
                     self.bias[sid, when].append(obs["t"]-row["t"])
-                for k in FIELDS:
+                long_range = row.get("product") == "extended"
+                for k in (("t","ws") if long_range else FIELDS):
                     if when > issued and row[k] is not None and k in obs:
                         self.station_stats[sid, k]["pairs"] += 1
                         self.station_stats[sid, k]["error"] += abs(row[k] - obs[k])
@@ -159,7 +164,7 @@ class Report:
                     for name in (k+"Reason", k+"Missing"):
                         if row.get(name):
                             self.reasons[k + "/" + row[name]] += 1
-                    self.add(run, site, issued, when, "grid", k, row[k], row.get(k+"Range"),
+                    self.add(run, site, issued, when, "extended" if long_range else "grid", k, row[k], row.get(k+"Range"),
                              row.get(k+"Tier"), obs.get(k))
 
     def card(self, snapshot, site):
@@ -178,6 +183,8 @@ class Report:
                          row.get("confidence") if k == "t" else None, self.obs.get((sid, when), {}).get(k), zone)
         for row in card["rows"]:
             point(row, "card", FIELDS)
+        for row in card.get("extended", []):
+            point(row, "extendedCard", ("t","ws"))
         times = [parse(h["time"]) for d in card["days"] for h in d["hours"]]
         self.availability["missingCardHours"] += sum(
             max(0, int((b-a)/HOUR)-1) for a, b in zip(times, times[1:]))
@@ -253,6 +260,23 @@ def summary(report):
               "Coverage is a fraction. Temperature uses °F and wind uses mph.",
               "Hourly and daily estimates are scored separately. Dew point has no published range.",
               "Small samples are descriptive only. No model is changed by this check."]
+    storm = report.get("storms")
+    if storm and "rain" in storm:
+        lines += ["", "### Issued hourly storm check", "",
+                  f"Run {storm['run']} UTC, {storm['sites']} airport pixels. "
+                  f"First full future hour +{storm['firstFullHour']}. "
+                  f"{len(storm['absent'])} absent, {len(storm['standIn'])} stand-ins, "
+                  f"{len(storm['missingQpe'])} missing rain analyses, {len(storm['missingScan'])} missing scans.",
+                  "", "| Lead | Rain pairs | AI / HRRR CSI at 0.1 in | Radar pairs | AI / HRRR CSI at 40 dBZ |",
+                  "|---|---:|---|---:|---|"]
+        for band in ("1-6", "7-12", "13-24", "25-36", "37-48"):
+            cells = [band]
+            for key, threshold in (("rain", "0.1"), ("radar", "40")):
+                a, b = [storm[key][src][band][threshold] for src in ("ai", "hrrr")]
+                values = ["–" if r["csi"] is None else str(r["csi"]) for r in (a, b)]
+                cells.extend([str(a["pairs"]), " / ".join(values)])
+            lines.append("| " + " | ".join(cells) + " |")
+        lines += ["", "Radar excludes missing and uncovered MRMS pixels. CSI counts hits divided by hits, misses and false alarms combined."]
     return "\n".join(lines)
 
 
@@ -271,7 +295,10 @@ def verify(begin, now, publish=False):
         for sid, site in r["sites"].items():
             sites[sid] = site
             times.update(parse(row["valid"]) for row in site["rows"])
-    obs = airports(sites, begin, begin + 15*DAY) if sites else {}
+    stop = max(times, default=begin + 14*DAY) + DAY
+    if stop > now:
+        raise ValueError("extended observations still pending")
+    obs = airports(sites, begin, stop) if sites else {}
     if sites:
         add_gusts(obs, sites, times)
     report = Report(obs, begin.date().isoformat())
@@ -287,6 +314,21 @@ def verify(begin, now, publish=False):
                     report.card(card, site)
     result = dict(**report.result(), missingRuns=missing, week=begin.date().isoformat(),
                   asOf=now.isoformat(), truth="IEM routine airport METAR, NOAA URMA gust analysis")
+    result["delivery"] = [
+        dict(run=r["run"], issued=r["issued"], ensembleFiles=r.get("ensembleFiles"),
+             spotCoverage=r.get("spotCoverage"), radarCoverage=(r.get("storms") or {}).get("radarCoverage"))
+        for r in receipts]
+    from ml.storm_verification import issued_rain
+    result["issuedRain"] = issued_rain(receipts, now)
+    # The first available 12Z cycle per week bounds the MRMS download and decode cost.
+    sample = next((r for r in receipts if r.get("storms") and r["run"].endswith("12")), None)
+    if sample:
+        try:
+            from ml import storm_verification
+            result["storms"] = storm_verification.verify(sample)
+        except Exception as exc:
+            result["storms"] = dict(run=sample["run"], error=type(exc).__name__)
+            print("::warning::Issued storm verification unavailable")
     if publish:
         # Pin the matched values so future pattern comparisons can use exactly the same truth.
         if obs:
@@ -307,7 +349,7 @@ if __name__ == "__main__":
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
     now = dt.datetime.now(UTC)
-    latest = now.replace(hour=0, minute=0, second=0, microsecond=0) - 15*DAY
+    latest = now.replace(hour=0, minute=0, second=0, microsecond=0) - 18*DAY
     begin = start(args.week.replace("-", "")+"00") if args.week else latest - latest.weekday()*DAY
     result = verify(begin, now, args.publish)
     Path("verification-report.json").write_text(json.dumps(result, indent=2))

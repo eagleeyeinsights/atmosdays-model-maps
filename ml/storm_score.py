@@ -26,7 +26,7 @@ import numpy as np
 
 MRMS = "https://noaa-mrms-pds.s3.amazonaws.com/CONUS"
 PRODUCT = "MultiSensor_QPE_01H_Pass2"
-HOURS = list(range(3, 37, 3))        # the hours of each run that are scored
+HOURS = list(range(1, 49))
 BOX = (-104.0, 25.5, -70.0, 49.0)    # east of the Rockies, where radar sees the rain well
 CELL_IN, WET_IN = 0.1, 0.01
 HEAVY = (0.25, 0.5, 1.0)
@@ -47,7 +47,7 @@ def observed(valid, ar):
     it is averaged over 3 x 3 first so its pixels are the size of HRRR's."""
     import render_models as rm
     url = f"{MRMS}/{PRODUCT}_00.00/{valid[:8]}/MRMS_{PRODUCT}_00.00_{valid[:8]}-{valid[8:]}0000.grib2.gz"
-    g = rm.decode(gzip.decompress(rm.get(url)))
+    g = rm.decode(gzip.decompress(rm.get(url, tries=2)))
     v = np.array(g.values, dtype=np.float32)
     v[v < 0] = np.nan  # no radar coverage
     ny, nx = v.shape[0] // 3, v.shape[1] // 3
@@ -56,8 +56,10 @@ def observed(valid, ar):
     n = ok.sum(axis=(1, 3))
     m = np.where(n >= 5, np.where(ok, b, 0).sum(axis=(1, 3)) / np.maximum(n, 1), np.nan)
     lat0, lon0 = g.lat0 + g.dlat, g.lon0 + g.dlon
+    # Normalize the interpolation at gaps. Unmeasured neighbors are not zero rainfall.
     out = rm.Grid(np.nan_to_num(m), lat0, g.dlat * 3, lon0, g.dlon * 3).sample(ar)
-    out[rm.Grid(np.isnan(m).astype(np.float32), lat0, g.dlat * 3, lon0, g.dlon * 3).sample(ar) > 0.5] = np.nan
+    weight = rm.Grid(np.isfinite(m).astype(np.float32), lat0, g.dlat * 3, lon0, g.dlon * 3).sample(ar)
+    out = np.where(weight >= .5, out / np.maximum(weight, .5), np.nan)
     return (out / 25.4).astype(np.float32)
 
 
@@ -130,28 +132,30 @@ def score_maps(maps, obs):
     return out
 
 
+def add(runs, key):
+    tot = None
+    for r in runs:
+        s = r[key]
+        if tot is None:
+            tot = json.loads(json.dumps(s))
+            continue
+        for k in ("maps", "cells", "gap", "gapMaps", "wet", "px", "err"):
+            tot[k] += s[k]
+        for t in s["area"]:
+            tot["area"][t] += s["area"][t]
+        for t in s["place"]:
+            tot["place"][t] = [tot["place"][t][0] + s["place"][t][0], tot["place"][t][1] + s["place"][t][1]]
+    return tot
+
+
 def summary(runs):
     """Per-run sums -> the numbers people read, for hrrr, ai and observed."""
-    def add(key):
-        tot = None
-        for r in runs:
-            s = r[key]
-            if tot is None:
-                tot = json.loads(json.dumps(s))
-                continue
-            for k in ("maps", "cells", "gap", "gapMaps", "wet", "px", "err"):
-                tot[k] += s[k]
-            for t in s["area"]:
-                tot["area"][t] += s["area"][t]
-            for t in s["place"]:
-                tot["place"][t] = [tot["place"][t][0] + s["place"][t][0], tot["place"][t][1] + s["place"][t][1]]
-        return tot
     if not runs:
         return {}
-    obs = add("observed")
+    obs = add(runs, "observed")
     out = {"runs": len(runs), "maps": obs["maps"], "from": min(r["run"] for r in runs), "to": max(r["run"] for r in runs)}
     for key in SOURCES + ("observed",):
-        s = obs if key == "observed" else add(key)
+        s = obs if key == "observed" else add(runs, key)
         row = {"cells": round(s["cells"] / max(s["maps"], 1), 1), "gapShare": round(s["gap"] / max(s["gapMaps"], 1), 3),
                "wetShare": round(s["wet"] / max(s["px"], 1), 4)}
         if key != "observed":
@@ -175,25 +179,35 @@ def score_run(run, log=print, hours=HOURS):
 
     def one(h):
         try:
-            g = storm_grid.hrrr_hour(run, h, ar, log=log)
-            if g["from"] != run:
-                return None  # a stand-in hour isn't this run's HRRR: leave it out of the comparison
-            raw = g["rate"]
+            raw = storm_grid._hrrr_hour(run, h, ar, rain_only=True)["rate"]
             ai = storm_grid.with_our_amounts(raw, rain, h, ar, mix_grid.to_pixels)
-            return raw[sl], ai[sl], observed(valid_time(run, h), ar)[sl]
+            raw, ai, obs = raw[sl], ai[sl], observed(valid_time(run, h), ar)[sl]
+            good = np.isfinite(raw) & np.isfinite(ai) & np.isfinite(obs)
+            if not good.any():
+                return None
+            return h, *(np.where(good, v, np.nan) for v in (raw, ai, obs))
         except Exception as e:  # noqa: BLE001
             log(f"  storm score {run} +{h}h: skipped ({e!r})")
             return None
-    with cf.ThreadPoolExecutor(max_workers=4) as pool:
-        got = [g for g in pool.map(one, hours) if g is not None]
-    if not got:
+    # Limit concurrent full MRMS decodes and discard maps after scoring each block.
+    blocks = []
+    scored = []
+    with cf.ThreadPoolExecutor(max_workers=2) as pool:
+        for first in range(0, len(hours), 6):
+            got = [g for g in pool.map(one, hours[first:first+6]) if g is not None]
+            if not got:
+                continue
+            leads, raw, ai, obs = zip(*got)
+            scored.extend(leads)
+            blocks.append(dict(run=run, hrrr=score_maps(raw, obs), ai=score_maps(ai, obs),
+                               observed=score_maps(obs, None)))
+    if not blocks:
         return None
-    raw, ai, obs = ([g[i] for g in got] for i in range(3))
-    return {"run": run, "hrrr": score_maps(raw, obs), "ai": score_maps(ai, obs), "observed": score_maps(obs, None)}
+    return dict(run=run, hours=scored, **{key: add(blocks, key) for key in (*SOURCES, "observed")})
 
 
 def runs_to_score(today, have, count=4):
-    """The 12Z runs of 3, 5, 7 and 9 days ago that aren't scored yet (radar rainfall for their 36 hours is in by then)."""
+    """The 12Z runs of 3, 5, 7 and 9 days ago that aren't scored yet (radar rainfall for their 48 hours is in by then)."""
     out = []
     for back in range(3, 3 + 2 * count, 2):
         run = (today - dt.timedelta(days=back)).strftime("%Y%m%d") + "12"
@@ -214,9 +228,10 @@ def update(prev, runs, log=print, now=None):
             log(f"storm score {run}: {json.dumps(summary([r]))}")
     kept = sorted({r["run"]: r for r in kept + new}.values(), key=lambda r: r["run"])[-KEEP_RUNS:]
     now = now or dt.datetime.now(dt.timezone.utc)
-    return {"version": 1, "kind": "atmosai-storm-score", "updated": now.isoformat(timespec="seconds"),
+    return {"version": 2, "kind": "atmosai-storm-score", "updated": now.isoformat(timespec="seconds"),
             "about": "Hourly rain maps of AtmosDays AI and raw NOAA HRRR against NOAA radar-plus-gauge rainfall (MRMS), "
-                     "3 to 36 hours ahead, east of the Rockies. cells: separate rain areas of 0.1 in/h or more per map. "
+                     "Hours 1-48 east of the Rockies. Legacy runs sampled every third hour through 36. cells: separate rain areas of 0.1 in/h or more per map. "
                      "gapShare: dry share inside rain areas. heavyArea: area at each inches-per-hour amount against observed. "
                      "amountError: inches per hour, averaged over about 25 miles. placement: fractions skill score within about 12 miles.",
+            "complete48": summary([r for r in kept if r.get("hours") == HOURS]),
             "latest": summary(new), "all": summary(kept), "runs": kept}

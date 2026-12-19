@@ -82,6 +82,24 @@ jobs:
             rm -f "$f"
           done
           ls -la ml-models
+      # A missing, stale or unapproved candidate must never delay the public fallback indefinitely.
+      - name: Prepare verified Phase 3D inputs for the shared grid
+        if: ${{ !inputs.test_only && contains(matrix.models, 'atmosai') && vars.AI_3D_SHA256 != '' }}
+        timeout-minutes: 25
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
+          EXPECTED: ${{ vars.AI_3D_SHA256 }}
+        run: |
+          set -euo pipefail
+          [ -n "$MODELS_UPLOAD_KEY" ] || exit 0
+          root="$RUNNER_TEMP/phase3d"
+          mkdir -p "$root"
+          gh release download ml-data -R "$GITHUB_REPOSITORY" -D "$root" -p phase3d.zip.enc
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:MODELS_UPLOAD_KEY -in "$root/phase3d.zip.enc" -out "$root/phase3d.zip"
+          python -m ml.phase3d_prepare unpack "$root/phase3d.zip" "$EXPECTED" "$root"
+          echo "AI_3D_PACKAGE=$root" >> "$GITHUB_ENV"
       - name: Draw and upload
         if: ${{ !inputs.test_only }}
         env:

@@ -14,7 +14,9 @@ name: AtmosDays AI stage 3 - ensemble archive
 # minutes. ECMWF data is CC BY 4.0: anything built from it must show the credit line.
 on:
   schedule:
-    - cron: '17 1,7,13,19 * * *'
+    # Check shortly after GEFS, EAGLE/AIFS, then IFS readiness. Existing files are skipped.
+    - cron: '12 6,9,18,21 * * *'
+    - cron: '37 1,7,13,19 * * *'
   workflow_dispatch:
     inputs:
       part:

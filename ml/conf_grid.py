@@ -95,6 +95,8 @@ def ranges(run, h, g, pa, log=print):
     X = features(sd[li], f, ge[li], np.full(n, h), np.full(n, init), lon.ravel(), 1)
     blank = ~np.isfinite(f).all(axis=1) | ~np.isfinite(ge[li][:, G["t_sd"]])
     out = {}
+    from ml import phase3d_grid
+    prepared = phase3d_grid.prepared(run, pa, log)
     b3 = set(g.get("stage1") or {})          # the fields whose number is stage 3B's on this run (ml/mix3b_grid.py)
     for v, (lo_name, hi_name) in OUT.items():
         if not m.passes.get(v):
@@ -108,6 +110,7 @@ def ranges(run, h, g, pa, log=print):
             if not use.all():
                 original = m.ranges(v, X[~use], f[~use, FIELDS.index(v)], li)
                 below[~use], above[~use] = original
+        below, above = phase3d_grid.ranges(prepared, h, X, v, below, above, log)
         # trees step from cell to cell: soften the two reaches a little, like the forecast's own corrections
         below, above = smooth(np.where(blank, np.nan, below), ny, nx), smooth(np.where(blank, np.nan, above), ny, nx)
         if v in ("ws", "gust"):

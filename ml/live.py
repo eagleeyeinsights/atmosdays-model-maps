@@ -258,7 +258,8 @@ def load_obs(data, year, stations, today, log=print):
         z = np.load(path)
         built = dt.date.fromisoformat(str(z["built"]))
         if year < today.year and built.year > year or (today - built).days < OBS_FRESH_DAYS:
-            return {(int(r[0]), int(r[1])): tuple(r[2:]) for r in z["O"]}, None
+            from ml.station_identity import usable_rows
+            return {(int(r[0]), int(r[1])): tuple(r[2:]) for r in usable_rows(z["O"], stations)}, None
     got = measured_year(stations, year)
     O = [[i, h, v[0], np.nan if v[1] is None else v[1], np.nan if v[2] is None else v[2]]
          for i, hours in got.items() for h, v in hours.items()]
