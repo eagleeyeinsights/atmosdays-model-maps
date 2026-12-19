@@ -85,7 +85,6 @@
   "KGUC": {"lat": 38.53225, "lon": -106.94185, "group": "unfamiliar", "card": false},
   "KGUL": {"lat": 27.3039, "lon": -93.5383, "group": "unfamiliar", "card": false},
   "KGUP": {"lat": 35.509, "lon": -108.793, "group": "training", "card": false},
-  "KGVW": {"lat": 38.844, "lon": -94.56, "group": "training", "card": false},
   "KGWO": {"lat": 33.49611, "lon": -90.08945, "group": "unfamiliar", "card": false},
   "KGXF": {"lat": 32.885, "lon": -112.721, "group": "unfamiliar", "card": false},
   "KHIB": {"lat": 47.38, "lon": -92.832, "group": "training", "card": false},

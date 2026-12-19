@@ -66,6 +66,8 @@ def test_capture_and_reporting_without_network(tmp_path, monkeypatch):
             return db.get(key, {"missing": True})
         db[key] = body
         return {"created": True}
+    from ml import delivery
+    monkeypatch.setattr(delivery, "archive_receipt", lambda *args: {})
     monkeypatch.setattr(issued, "api", api)
     monkeypatch.setattr(verify, "api", api)
     monkeypatch.setattr(mix_grid, "MODEL_DIR", str(tmp_path))

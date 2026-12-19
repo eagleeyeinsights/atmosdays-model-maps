@@ -54,7 +54,7 @@ NOTE = ("AtmosDays AI combines forecasts from NOAA and ECMWF with trees trained 
         "storm's shape, the rain, snow or ice type and the lightning (black outline) from the HRRR and the amounts from "
         "our trees. Computer radar shows HRRR simulated composite reflectivity each hour through hour 48, "
         "with rain echoes adjusted toward our forecast where possible. Individual storms can shift in time and place. "
-        "Thin green stripes: a shower is possible there, but the HRRR places none. The storm-nearby chance map reads the last four HRRR runs together, because one run's single storms are rarely in the right spot. Past 48 hours the rain maps "
+        "Thin green stripes: a shower is possible there, but the HRRR places none. Nearby storm chance uses three or four distinct HRRR runs through hour 36. A missing hour can mean too few runs. The threshold is 0.1 inch of liquid equivalent within about 25 miles in one hour. Past 48 hours the rain maps "
         "are a broad outlook: no model can place single storms that far ahead, so none are drawn, and the type comes from NOAA's blend. Relative humidity uses the blended temperature and dew point. "
         "Every six hours, upper-air maps and precipitable water use an equal blend of GFS and ECMWF AIFS. "
         "Anomalies compare that blend with the 2000–2019 GEFS reforecast climate. Surface barbs combine "
@@ -366,6 +366,8 @@ def fields(run, h):
             rain = rain_grid.whole_run(run, grid_area())
             if h in HOURS:
                 g["pop"] = rain[h]["pop"]
+                if "priorPop" in rain[h]:
+                    g["_priorPop"] = rain[h]["priorPop"]
                 if show["amount"]:
                     g["rain"], g["total"] = rain[h]["rain"], rain[h]["total"]
                     if rain[h].get("snow") is not None:
@@ -481,11 +483,14 @@ def draw(f, h):
     from render_models import ai_radar_pic, area, colorize, fill, picture, temp_pic
     ar = area("conus")
     out = {}
-    if f.get("t") is not None:
+    if h > HOURS[-1] and f.get("t") is not None:
+        out["temp"] = temp_pic(ar, to_pixels(f["t"], ar))
+        out["wind"] = picture(ar, colorize(to_pixels(f["ws"], ar), "wind"))
+    elif f.get("t") is not None:
         t, td, ws = (to_pixels(f[k], ar) for k in ("t", "td", "ws"))
         out = {"temp": temp_pic(ar, t), "dew": picture(ar, fill(td, "dew")), "wind": picture(ar, colorize(ws, "wind")),
                "feels": temp_pic(ar, feels_like(t, td, ws))}
-    width = temperature_width(f) if h in HOURS else None
+    width = temperature_width(f) if h in HOURS or h > HOURS[-1] else None
     if width is not None and np.isfinite(width).any():
         out["trange"] = picture(ar, colorize(range_pixels(width, ar), "trange"))
     if f.get("pop") is not None:

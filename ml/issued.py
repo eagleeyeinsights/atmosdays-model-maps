@@ -31,7 +31,7 @@ def cell(p, site):
     return y * p["nx"] + x
 
 
-def decode(p, data, index, run, group, reasons):
+def decode(p, data, index, run, group, reasons, reference=None):
     """Decode final bytes (including selected 3B fields), never the pre-encoding predictions."""
     n = len(p["hours"])
     size = len(p["fields"]) * n
@@ -48,6 +48,11 @@ def decode(p, data, index, run, group, reasons):
                 vals[k] = (b - p["offsets"].get(k, 0)) / p["scales"].get(k, 1)
         mask = int(vals.get("mix3b", 0))
         row = dict(lead=h, valid=(t0 + h * HOUR).isoformat(), mask=mask)
+        row.update({k: vals[k] for k in ("pop", "rain", "wx") if k in vals})
+        if h in (reference or {}):
+            ba = reference[h].ravel()[index]
+            if math.isfinite(ba):
+                row["priorPop"] = int(round(float(ba)))
         for k, prefix, bit in (("t", "t", 1), ("ws", "w", 4), ("gust", "g", 0), ("td", "", 2)):
             val = vals.get(k)
             if k == "td" and val is not None and "t" in vals:
@@ -79,7 +84,7 @@ def decode(p, data, index, run, group, reasons):
     return rows
 
 
-def capture(entry, data, points, issued):
+def capture(entry, data, points, issued, storms=None, extension=None):
     run, p = entry["run"], entry.get("points")
     if run[-2:] not in ("00", "12"):
         return
@@ -98,11 +103,38 @@ def capture(entry, data, points, issued):
                        models={f.name: hashlib.sha256(f.read_bytes()).hexdigest()
                                for f in Path(mix_grid.MODEL_DIR).glob("*.native.json")})
         reasons = {h: g.get("_fallback") for h, g in points.items() if g}
+        reference = {h: g["_priorPop"] for h, g in points.items() if g and "_priorPop" in g}
+        receipt["rainComparisonLeads"] = sorted(reference)
+        if extension:
+            ep, eb = extension
+            receipt["extendedSha256"] = hashlib.sha256(eb).hexdigest()
+            receipt["extendedHours"] = ep["hours"]
         for sid, site in SITES.items():
             idx = cell(p, site)
             group = ("unknown" if known is None else "training" if idx in known else "unfamiliar")
             receipt["sites"][sid] = dict(site, group=group, cell=idx,
-                                         rows=decode(p, data, idx, run, group, reasons))
+                                         rows=decode(p, data, idx, run, group, reasons, reference))
+            if extension:
+                more = decode(ep, eb, cell(ep,site), run, group, {})
+                for row in more:
+                    for k in ("t","ws"):
+                        row.pop(k+"Reason",None)
+                    row["product"] = "extended"
+                receipt["sites"][sid]["rows"].extend(more)
+    from ml.delivery import archive_receipt, timing
+    if p:
+        receipt["spotCoverage"] = timing(run, issued, [h for h in p["hours"]
+                                                     if points.get(h) and points[h].get("t") is not None
+                                                     and points[h].get("ws") is not None] + receipt.get("extendedHours", []), 6, 240)
+    try:
+        receipt["ensembleFiles"] = archive_receipt(run, issued)
+    except Exception as exc:
+        receipt["ensembleFiles"] = {"unverified": type(exc).__name__}
+        print("::warning::Could not establish ensemble file availability at issue")
+    if storms:
+        receipt["storms"] = dict(version=1, sites=list(SITES), frames=storms,
+                                 radarCoverage=timing(run, issued, [int(h) for h, row in storms.items()
+                                                                  if "radar" in row], 1, 48))
     result = api("grid/" + run, receipt)
     if not p:
         print("::warning::AtmosDays AI has no spot file to verify")

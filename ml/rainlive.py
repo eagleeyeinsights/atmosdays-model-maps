@@ -1,4 +1,4 @@
-"""Live rain scoreboard for AtmosDays AI: the rain the site showed, scored once it has fallen.
+"""Retrospective rain scoreboard for AtmosDays AI using reconstructed spot forecasts.
 
 Each day this works out one finished AtmosDays AI run (yesterday's 12Z, so every source is in)
 with the same code the map job uses (ml/rain_grid.py), packs it into the same spot file
@@ -6,8 +6,8 @@ with the same code the map job uses (ml/rain_grid.py), packs it into the same sp
 chance and amount back at the 1,906 stage 2 places (406 airports and 1,500 others), next to
 NOAA's blend at the same cells. Once NOAA's 6-hour rain analysis (URMA, radar plus gauges)
 has those hours, the saved runs are scored the way ml/rain.py scores its newest weeks: chance
-(Brier), 6-hour amount, day and week totals, the wettest weeks. Saved runs are never learned
-from, so this is the forecast as people saw it, on weather that came after it.
+(Brier), 6-hour amount, day and week totals, the wettest weeks. These are next-day reconstructions. Only a first-publication receipt can
+establish what was issued before the rain fell.
 
 Files (release ml-data): rainlive-YYYY-MM.npz (runs, R[run, lead, place, 4] = chance %, rain in,
 NOAA chance %, NOAA rain in), rainlive-truth.npz (hours, measured rain mm at the places),
@@ -155,8 +155,8 @@ def scoreboard(runs, Rs, truth, n_air):
         return None
     cat = np.concatenate
     rep = later_score(cat(pop), cat(amt), cat(y), cat(nbr), cat(nbp), cat(init), cat(lead), cat(place))
-    rep["what"] = ("AtmosDays AI rain as the site showed it (the spot file, after the 15% cutoff and rounding), saved before "
-                   "the rain fell, against NOAA's 6-hour rain analysis (URMA) at 406 airports and 1,500 other places, "
+    rep["what"] = ("Reconstructed AtmosDays AI spot rain after the 15% cutoff and rounding, "
+                   "against NOAA's 6-hour rain analysis (URMA) at 406 airports and 1,500 other places, "
                    "next to NOAA's National Blend of Models at the same places and hours.")
     rep["airportsFirst"] = n_air
     return rep

@@ -351,15 +351,18 @@ def ensarchive(a):
         age_h = (now - dt.datetime.strptime(run, "%Y%m%d%H")).total_seconds() / 3600
         try:
             data = ea.RUNNERS[feed](run, lats, lons, log)
+            if age_h < 72:
+                from ml.delivery import require_complete
+                require_complete(feed, data, len(lats))
             ea.save_run(path, feed, run, data, lats, lons)
         except ea.Missing as e:
             if age_h < 72 or feed == "hgefs":
-                log(f"  {feed} {run}: not on the server yet ({e}); next time")
+                log(f"::warning::{feed} {run}: not on the server yet ({e}); retry next schedule")
                 continue
             ea.save_missing(path, feed, run, str(e))
             log(f"  {feed} {run}: not on the server; marked missing")
         except Exception as e:  # noqa: BLE001  one bad run must not stop the rest
-            log(f"  {feed} {run}: failed ({e!r}); next time")
+            log(f"::warning::{feed} {run}: failed ({e!r}); retry next schedule")
             continue
         size = os.path.getsize(path)
         sizes.setdefault(feed, []).append(size)

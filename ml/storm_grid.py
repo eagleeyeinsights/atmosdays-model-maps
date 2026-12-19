@@ -63,7 +63,7 @@ def hrrr_hour(run, h, ar, log=print):
             raise
         old = earlier_run(run)
         g = _hrrr_hour(old, h + 6, ar)
-        log(f"  atmosai storm detail {run} +{h}h: HRRR hour missing ({e!r}); used the {old[8:]}Z run's hour {h + 6}", flush=True)
+        log(f"  atmosai storm detail {run} +{h}h: HRRR hour missing ({e!r}); used the {old[8:]}Z run's hour {h + 6}")
         return {**g, "from": old}
 
 
@@ -165,6 +165,16 @@ def native_radar(grid, kind, scale):
     return meta, buf.getvalue()
 
 
+def reference_sample(field, ar):
+    """Keep the raw HRRR comparison without retaining another 48 full grids."""
+    try:
+        from ml.storm_verification import sample
+        return sample(field, ar)
+    except Exception as exc:  # verification must never suppress a published map
+        print(f"::warning::Missing HRRR comparison ({type(exc).__name__})")
+        return None
+
+
 def radar(storm, h, rain, ar, to_pixels, detail=None):
     """Read the snapshot from the same HRRR file as the hour's precipitation type, including stand-ins."""
     from render_models import decode, ranges_get
@@ -175,6 +185,7 @@ def radar(storm, h, rain, ar, to_pixels, detail=None):
     refc = grid.sample(ar).astype(np.float32)
     scale = (rain.get(block(h)) or {}).get("scale")
     if detail is not None:
+        detail["rawRadar"] = reference_sample(refc, ar)
         try:
             detail["native_radar"] = native_radar(grid, storm.get("native_type"), scale)
         except Exception as e:  # noqa: BLE001  keep the overview if a source changes projection
@@ -186,6 +197,7 @@ def hour(run, h, rain, ar, to_pixels):
     """One hour's rate, ptype, ltng, radar source and run; rain = ml.rain_grid.whole_run(run)."""
     def make():
         g = hrrr_hour(run, h, ar)
+        g["rawRain"] = reference_sample(g["rate"], ar)
         g["rate"] = with_our_amounts(g["rate"], rain, h, ar, to_pixels)
         return g
     return _once(run, ("hour", h), make)
@@ -230,7 +242,7 @@ def total(run, h6, rain, ar, to_pixels):
             return None
         out = sum(p.astype(float) for p in parts)
         if h6 > last:
-            out = out + np.nan_to_num(to_pixels(rain[h6]["total"] - rain[last]["total"], ar))
+            out = out + to_pixels(rain[h6]["total"] - rain[last]["total"], ar)
         return out
     return _once(run, ("total", h6), make)
 
@@ -261,9 +273,17 @@ def near_chance(members):
     """Chance (%) of a storm (NEAR_RATE or more) within about 25 miles, from several runs' rain for
     the same hour (inches, pixels; blank outside HRRR)."""
     from scipy.ndimage import gaussian_filter
-    have = np.isfinite(members[0])
-    share = np.mean([within(np.nan_to_num(m) >= NEAR_RATE).astype(np.float32) for m in members], axis=0)
-    chance = np.interp(gaussian_filter(share, NEAR_SMOOTH), NEAR_SAID, NEAR_HAPPENED) * 100
+    count = np.zeros(members[0].shape, np.uint8)
+    votes = np.zeros_like(count)
+    for m in members:
+        valid = np.isfinite(m)
+        count += valid
+        votes += valid & within(valid & (m >= NEAR_RATE))
+    have = np.isfinite(members[0]) & (count >= NEAR_MIN_RUNS)
+    share = np.where(have, votes.astype(np.float32) / np.maximum(count, 1), 0)
+    weight = gaussian_filter(have.astype(np.float32), NEAR_SMOOTH)
+    smooth = gaussian_filter(share, NEAR_SMOOTH) / np.maximum(weight, 1e-8)
+    chance = np.interp(smooth, NEAR_SAID, NEAR_HAPPENED) * 100
     return np.where(have, chance, np.nan).astype(np.float32)
 
 
@@ -273,9 +293,11 @@ def nearby(run, h, rain, ar, to_pixels, log=print):
     def make():
         if h > NEAR_LAST:
             return None
-        members = [hour(run, h, rain, ar, to_pixels)["rate"]]
+        current = hour(run, h, rain, ar, to_pixels)
+        members = [current["rate"]]
         for back in NEAR_RUNS:
-            if h + back > HOURLY[-1]:
+            # A stand-in already contributes its own vote for this valid hour.
+            if h + back > HOURLY[-1] or earlier_run(run, back) == current.get("from"):
                 continue
             try:
                 old = _hrrr_hour(earlier_run(run, back), h + back, ar, rain_only=True)["rate"]

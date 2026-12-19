@@ -260,7 +260,10 @@ def ghcnh_id(station):
 def measured_year(stations, year):
     """{station index: {unix hour: values}} for a year (one file per station)."""
     def one(i):
+        from ml.station_identity import eligible
         s = stations[i]
+        if not eligible(s):
+            return i, {}
         try:
             if year >= GHCNH_FROM:
                 return i, ghcnh_hours(get(f"{GHCNH}/{year}/psv/GHCNh_{ghcnh_id(s)}_{year}.psv").decode("utf-8", "replace"))
