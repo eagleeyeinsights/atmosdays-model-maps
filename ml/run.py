@@ -349,14 +349,17 @@ def ensarchive(a):
         path = os.path.join(a.data, ea.asset_of(feed, run))
         t1 = time.time()
         age_h = (now - dt.datetime.strptime(run, "%Y%m%d%H")).total_seconds() / 3600
+        # Delayed experimental runs can reappear after a multi-day outage. A missing
+        # index costs one probe. Do not make a permanent marker after just three days.
+        retry_hours = 168 if feed == "aigefs" else 72
         try:
             data = ea.RUNNERS[feed](run, lats, lons, log)
-            if age_h < 72:
+            if age_h < retry_hours or (feed == "aigefs" and run[:8] >= ea.ARCHIVE_START.strftime("%Y%m%d")):
                 from ml.delivery import require_complete
                 require_complete(feed, data, len(lats))
             ea.save_run(path, feed, run, data, lats, lons)
         except ea.Missing as e:
-            if age_h < 72 or feed == "hgefs":
+            if age_h < retry_hours or feed == "hgefs":
                 log(f"::warning::{feed} {run}: not on the server yet ({e}); retry next schedule")
                 continue
             ea.save_missing(path, feed, run, str(e))

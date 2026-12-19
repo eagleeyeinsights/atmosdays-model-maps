@@ -84,7 +84,7 @@ jobs:
           ls -la ml-models
       # A missing, stale or unapproved candidate must never delay the public fallback indefinitely.
       - name: Prepare verified Phase 3D inputs for the shared grid
-        if: ${{ !inputs.test_only && contains(matrix.models, 'atmosai') && vars.AI_3D_SHA256 != '' }}
+        if: ${{ !inputs.test_only && contains(matrix.models, 'atmosai') && vars.AI_3D_SHA256 != '' && vars.AI_3D_RELEASE == 'on' }}
         timeout-minutes: 25
         continue-on-error: true
         env:
@@ -106,6 +106,7 @@ jobs:
           MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
           MODELS_SITE: https://atmosdays.eagleeyeinsightsllc.com
           MODELS: ${{ matrix.models }}
+          AI_3D_RELEASE: ${{ vars.AI_3D_RELEASE || 'off' }}
           NUMBERS: ${{ inputs.numbers_only && '--numbers-only' || '' }}
           FORCE: ${{ inputs.force && '--force' || '' }}
           # Stage 3B (ml/mix3b_grid.py). The repository variable AI_3B switches it without a code change:
@@ -125,6 +126,18 @@ jobs:
           if [ "$MODELS" = atmosai ]; then
             python -m ml.check_mix3b out
           fi
+      # Rehearse after the public job. Keep all pictures and weights on the runner.
+      # Only the authenticated fixed-airport receipt can leave the rehearsal.
+      - name: Check the private Phase 3D forecast
+        if: ${{ matrix.models == 'atmosai' && vars.AI_3D_PREVIEW_SHA256 != '' && !inputs.numbers_only && vars.AI_3D_RELEASE != 'on' }}
+        timeout-minutes: 85
+        env:
+          MODELS_UPLOAD_KEY: ${{ secrets.MODELS_UPLOAD_KEY }}
+          AI_3D_PREVIEW_SHA256: ${{ vars.AI_3D_PREVIEW_SHA256 }}
+          AI_3B: ${{ vars.AI_3B || 'shadow' }}
+          AI_3B_DEWPOINT: ${{ vars.AI_3B_DEWPOINT || 'off' }}
+          CHECK_ONLY: ${{ inputs.test_only && '--check-only' || '' }}
+        run: python -m ml.phase3d_preview $CHECK_ONLY
       - uses: actions/upload-artifact@v5
         if: ${{ inputs.test_only && !contains(matrix.models, 'atmosai') }}
         with:

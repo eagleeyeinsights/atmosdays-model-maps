@@ -17,7 +17,7 @@ Feeds (all free and public; nothing is paid for):
            and of rain in 24 h, the only gust uncertainty ECMWF publishes. 00/12Z.
   gefs     NOAA GEFS (31 members) average and spread files: temperature, dew point, wind,
            gusts, cloud, 6-hour rain, pressure, storm energy (CAPE), moisture (PWAT). 6-240 h. 00/12Z.
-  aigefs   NOAA AI ensemble (AIGEFS, 31 members), single members read and boiled down here:
+  aigefs   NOAA experimental EAGLE ensemble (31 members), distinct from operational aigefs_op:
            average, spread, 10th/50th/90th percentile of temperature, wind, pressure and 6-hour
            rain, and member counts (chances) for rain, freezing and wind thresholds. 6-384 h. 00/12Z.
   hgefs    NOAA hybrid (GEFS + AIGEFS, 62 members) average and spread, from NOAA's own server,
@@ -47,7 +47,7 @@ import numpy as np
 
 from ml.data import sample
 from ml.stage2 import EVERY_DAYS, FIRST_DAY as S2_FIRST_DAY
-from render_models import decode, get, idx_spans, ranges_get
+from render_models import ECMWF_MIRRORS, decode, get, idx_spans, ranges_get
 
 ECMWF_AWS = "https://ecmwf-forecasts.s3.amazonaws.com"
 GEFS_AWS = "https://noaa-gefs-pds.s3.amazonaws.com"
@@ -134,7 +134,7 @@ def ec_get(url, headers=None):
             time.sleep(wait)
         _ec_last[0] = time.time()
     try:
-        return get(url, headers, tries=8)
+        return get(url, headers, tries=8 if url.startswith(ECMWF_AWS + "/") else 2)
     except Exception as e:  # noqa: BLE001
         if getattr(e, "code", None) in (403, 404):
             raise Missing(url) from e
@@ -224,6 +224,19 @@ def ec_size(url):
         raise
 
 
+def read_ec_file(run, path, reader, *args):
+    """Restart the entire file on failover, including the index and all byte ranges."""
+    init = dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc)
+    if dt.datetime.now(dt.timezone.utc) - init <= dt.timedelta(hours=72):
+        for base in ECMWF_MIRRORS:
+            if base != ECMWF_AWS:
+                try:
+                    return reader(base + path.removeprefix(ECMWF_AWS), *args)
+                except (OSError, Missing, ValueError) as exc:
+                    print(f"ECMWF {run}: retrying the same product from archive ({type(exc).__name__})", flush=True)
+    return reader(path, *args)
+
+
 def ec_whole(path):
     """(keys, GRIB message) for every message of an AIFS ENS statistics file, read straight through.
     The .index files next to these are wrong (offsets overlap, sizes don't match the file), so
@@ -289,7 +302,7 @@ def aifs_run(run, lats, lons, log=print):
     G = np.full((len(LEADS_EC), len(glat), len(EC_GRID_COLS)), np.nan, dtype=np.float32)
     ep_rows = []
     for path in ec_files(run, "aifs-ens"):
-        for r, msg in ec_whole(path):
+        for r, msg in read_ec_file(run, path, ec_whole):
             if r.get("type") == "ep":
                 ep_rows.append((r, msg))
                 continue
@@ -321,7 +334,7 @@ def ifsgust_run(run, lats, lons, log=print):
     rows = []
     for path in ec_files(run, "ifs"):
         try:
-            rows += ec_rows(path, want)
+            rows += read_ec_file(run, path, ec_rows, want)
         except Missing:
             if not rows:
                 raise
@@ -438,9 +451,20 @@ def member_chances(M, thr, below=False):
         return np.where(n > 0, 100.0 * (hit & ok).sum(0) / np.maximum(n, 1), np.nan)
 
 
-def aigefs_member(run, m, h, lats, lons):
+def eagle_url(run, m, h):
     day, hh = run[:8], run[8:]
-    url = f"{AIGEFS_AWS}/aigefs.{day}/{hh}/mem{m:03d}/model/atmos/grib2/aigefs.t{hh}z.sfc.f{h:03d}.grib2"
+    return f"{AIGEFS_AWS}/aigefs.{day}/{hh}/mem{m:03d}/model/atmos/grib2/aigefs.t{hh}z.sfc.f{h:03d}.grib2"
+
+
+def eagle_available(run, h, member=AIGEFS_MEMBERS-1):
+    try:
+        return bool(noaa_get(eagle_url(run, member, h) + ".idx"))
+    except Missing:
+        return False
+
+
+def aigefs_member(run, m, h, lats, lons):
+    url = eagle_url(run, m, h)
     now = f"{h} hour fcst"
     want = {"u": lambda v, l, f, r: v == "UGRD" and l == "10 m above ground" and f == now,
             "v": lambda v, l, f, r: v == "VGRD" and l == "10 m above ground" and f == now,
@@ -466,8 +490,8 @@ def aigefs_member(run, m, h, lats, lons):
 
 def aigefs_run(run, lats, lons, log=print, workers=16):
     # A missing cycle should cost one probe, not almost two thousand requests.
-    if dt.datetime.now(dt.timezone.utc) - dt.datetime.strptime(run, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc) < dt.timedelta(hours=72):
-        if aigefs_member(run, AIGEFS_MEMBERS-1, LEADS_AIGEFS[-1], lats[:1], lons[:1])[2] is None:
+    if dt.datetime.strptime(run, "%Y%m%d%H").date() >= ARCHIVE_START:
+        if not eagle_available(run, LEADS_AIGEFS[-1]):
             raise Missing(run)
     M = np.full((AIGEFS_MEMBERS, len(LEADS_AIGEFS), len(AI_VARS), len(lats)), np.nan, dtype=np.float32)
     jobs = [(m, h) for m in range(AIGEFS_MEMBERS) for h in LEADS_AIGEFS]

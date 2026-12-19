@@ -99,7 +99,8 @@ public places as the stage 2 history, so stage 3 can learn how far to trust a fo
 | `aifs-RUN.npz` | ECMWF AI ensemble (AIFS ENS) statistics | 00/06/12/18Z | Average and spread of temperature, 10 m and 100 m wind, pressure, 0-360 h; ECMWF's chances (24 h rain of 1-100 mm, freezing, wind 10/15 m/s, days 5-10 spells); upper-air grid (2 degrees, North America) |
 | `ifsgust-RUN.npz` | ECMWF physics ensemble (IFS ENS) | 00/12Z | Chances of gusts of 10/15/25 m/s and of 24 h rain |
 | `gefs-RUN.npz` | NOAA GEFS average and spread | 00/12Z | Temperature, dew point, wind, gusts, cloud, 6 h rain, pressure, CAPE, PWAT, 6-240 h |
-| `aigefs-RUN.npz` | NOAA AI ensemble, 31 members boiled down here | 00/12Z | Average, spread, 10th/50th/90th percentile of temperature, wind, pressure, 6 h rain; member chances, 6-384 h |
+| `aigefs-RUN.npz` | Experimental NOAA EAGLE, 31 members | 00/12Z | Average, spread, 10th/50th/90th percentile of temperature, wind, pressure, 6 h rain; member chances, 6-384 h |
+| `aigefs_op-RUN.npz` | NOAA operational AIGEFS, archived separately | 00/12Z | 31 complete members for comparison, never substituted for EAGLE |
 | `hgefs-RUN.npz` | NOAA hybrid ensemble, from NOAA's own server | 00/12Z, live only | Average and spread of temperature, wind, pressure, 6 h rain, 6-240 h |
 
 Files sit in one release per month (`ens-YYYY-MM`). History: 00Z every third day (the
@@ -178,6 +179,24 @@ hours 12, 24 and 48. No Weather+ files are published or attached to the run.
 After changing the switch, redraw only `atmosai` with `force=true` to replace
 the current run immediately. The same procedure with `AI_3B=shadow` restores
 stage 1 while retaining comparison logs.
+
+## Phase 3D private verification
+
+The ordinary AtmosDays AI publication goes first. The existing model workflow
+can then check the 00 UTC run against its first published airport receipt.
+Set only `AI_3D_PREVIEW_SHA256` to the digest of the approved bundle provisioned
+privately at `verification/phase3d/<digest>.zip` in the model bucket. The
+uploader-authenticated read verifies the package hash before extraction.
+A test-only run checks the package and EAGLE availability without a write.
+The renderer gets no upload credentials. Its maps and full grid stay on the
+runner. The first private `verification/shadow/<run>` holds only fixed airport
+probes and metadata. A missing EAGLE run leaves the public product unchanged.
+
+The weekly report scores preview ranges and matched rain probabilities separately.
+It excludes preview output from live tuning. Check `dayFromIssue` and actual
+remaining hours alongside model lead times. A 240-hour model with a delayed
+publication cannot supply 240 new hours. Keep the live hash and release switch
+unset through private validation. A public release requires separate approval.
 
 ## Checking published ranges
 
