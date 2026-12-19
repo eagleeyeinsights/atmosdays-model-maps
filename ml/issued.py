@@ -84,7 +84,7 @@ def decode(p, data, index, run, group, reasons, reference=None):
     return rows
 
 
-def capture(entry, data, points, issued, storms=None, extension=None):
+def build_receipt(entry, data, points, issued, storms=None, extension=None):
     run, p = entry["run"], entry.get("points")
     if run[-2:] not in ("00", "12"):
         return
@@ -135,6 +135,20 @@ def capture(entry, data, points, issued, storms=None, extension=None):
         receipt["storms"] = dict(version=1, sites=list(SITES), frames=storms,
                                  radarCoverage=timing(run, issued, [int(h) for h, row in storms.items()
                                                                   if "radar" in row], 1, 48))
+    receipt["mapCoverage"] = {
+        k: timing(run, issued, entry.get("fieldHours", {}).get(k, entry.get("hours", [])), step, target)
+        for k, step, target in (("temp",6,240),("trange",6,240),("wind",6,240),
+                                ("radar",1,48),("stormnear",1,48),("pop6",6,120))
+        if k in entry.get("fields", []) or k in entry.get("fieldHours", {})
+    }
+    return receipt
+
+
+def capture(entry, data, points, issued, storms=None, extension=None):
+    receipt = build_receipt(entry, data, points, issued, storms, extension)
+    if receipt is None:
+        return
+    run, p = entry["run"], entry.get("points")
     result = api("grid/" + run, receipt)
     if not p:
         print("::warning::AtmosDays AI has no spot file to verify")

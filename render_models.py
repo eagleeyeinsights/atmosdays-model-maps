@@ -3699,6 +3699,11 @@ def main():
     ap.add_argument("--numbers-only", action="store_true", help="add city values to current maps")
     ap.add_argument("--no-soundings", action="store_true", help="skip the click-anywhere sounding grids")
     a = ap.parse_args()
+    if a.upload:
+        # A preview directory or digest by itself can never enable public predictions.
+        os.environ.pop("AI_3D_GRID", None)
+        if os.getenv("AI_3D_RELEASE") != "on":
+            os.environ.pop("AI_3D_PACKAGE", None)
     if a.upload and len(os.environ.get("MODELS_UPLOAD_KEY", "")) < 24:
         print("MODELS_UPLOAD_KEY is not set; nothing to do.")
         return 0
@@ -3828,6 +3833,14 @@ def main():
         for gone in RETIRED:
             manifest["models"].pop(gone, None)
         manifest["models"] = dict(sorted(manifest["models"].items(), key=lambda kv: order.get(kv[0], 99)))
+        if model == "atmosai" and a.out and not a.upload and not pick and os.getenv("AI_3D_GRID"):
+            from ml.issued import build_receipt
+            if not point_info or not extension:
+                raise ValueError("private grid did not reach the extended window")
+            record = build_receipt(manifest["models"][model], data, points,
+                                   dt.datetime.now(dt.timezone.utc), storms, extension)
+            with open(os.path.join(a.out, "private-issue.json"), "x") as dest:
+                json.dump(record, dest, allow_nan=False, separators=(",", ":"))
         # Publish after each model so a slow or failed model doesn't hold the others back.
         if a.upload:
             publish(model, manifest)

@@ -135,6 +135,9 @@ class Report:
                     inside, width, score = interval(edges, y)
                     counts.update(scored=1, inside=inside, width=width, score=score)
         season = ("winter", "spring", "summer", "fall")[when.astimezone(zone).month % 12 // 3]
+        if when > issued:
+            actual = math.ceil((when - issued)/DAY)
+            self.stats[product, field, "dayFromIssue", str(actual)].update(counts)
         lead = lead or int((when - start(run))/HOUR)
         for axis, name in (("total", "all"), ("tier", tier or "unrated"), ("lead", lead),
                            ("cycle", run[-2:]+"Z"), ("season", season), ("group", site["group"]),
@@ -283,7 +286,7 @@ def summary(report):
 def verify(begin, now, publish=False):
     if begin + 15*DAY > now:
         raise ValueError("allow seven days of starts, seven days of forecasts and one day for observations")
-    receipts, sites, times = [], {}, set()
+    receipts, previews, sites, times = [], [], {}, set()
     missing = []
     for i in range(14):
         run = (begin + 12*i*HOUR).strftime("%Y%m%d%H")
@@ -292,6 +295,15 @@ def verify(begin, now, publish=False):
             missing.append([run, r.get("status", "no-receipt")])
             continue
         receipts.append(r)
+        if run.endswith("00") and "mapCoverage" in r:
+            try:
+                preview = api("shadow/" + run)
+                if (preview.get("mode") == "verification-only" and preview.get("run") == run
+                        and preview.get("baselineSha256") == r["sha256"]):
+                    times.update(parse(row["valid"]) for site in preview["sites"].values() for row in site["rows"])
+                    previews.append(preview)
+            except Exception as exc:
+                print(f"::warning::Private comparison unavailable ({type(exc).__name__})")
         for sid, site in r["sites"].items():
             sites[sid] = site
             times.update(parse(row["valid"]) for row in site["rows"])
@@ -316,10 +328,23 @@ def verify(begin, now, publish=False):
                   asOf=now.isoformat(), truth="IEM routine airport METAR, NOAA URMA gust analysis")
     result["delivery"] = [
         dict(run=r["run"], issued=r["issued"], ensembleFiles=r.get("ensembleFiles"),
-             spotCoverage=r.get("spotCoverage"), radarCoverage=(r.get("storms") or {}).get("radarCoverage"))
+             spotCoverage=r.get("spotCoverage"), mapCoverage=r.get("mapCoverage"),
+             radarCoverage=(r.get("storms") or {}).get("radarCoverage"))
         for r in receipts]
     from ml.storm_verification import issued_rain
     result["issuedRain"] = issued_rain(receipts, now)
+    if previews:
+        # This independent report has no input into tuning, customer forecasts or live scores.
+        check = Report(obs)
+        for preview in previews:
+            check.grid(preview)
+        rain = issued_rain(previews, now)
+        for group in rain.values():
+            group["candidate"] = group.pop("published")
+        result["privatePreview"] = dict(
+            runs=[{k: row.get(k) for k in ("run","issued","baselineIssued","packageSha256",
+                                             "changedBaselineRows","spotCoverage","mapCoverage")} for row in previews],
+            scores=check.result()["scores"], rain=rain)
     # The first available 12Z cycle per week bounds the MRMS download and decode cost.
     sample = next((r for r in receipts if r.get("storms") and r["run"].endswith("12")), None)
     if sample:
