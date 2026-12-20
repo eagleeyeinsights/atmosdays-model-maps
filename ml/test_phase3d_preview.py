@@ -86,6 +86,35 @@ def test_shadow_is_local_until_checked_and_receipt_is_write_once(monkeypatch):
     assert saved["grid/"+RUN] == samples()[0]
 
 
+def test_package_uses_the_publisher_identity_and_never_follows_redirects(monkeypatch, tmp_path):
+    import io
+    from email.message import Message
+    from render_models import UA
+
+    class LocalOrigin:
+        def open(self, request, timeout):
+            assert request.full_url == ("https://atmosdays.eagleeyeinsightsllc.com" +
+                                        issued.ROOT + "phase3d/" + HASH + ".zip")
+            assert request.get_header("User-agent") == UA
+            assert request.get_header("Authorization") == "Bearer test-only"
+            assert request.get_header("Accept") == "application/zip"
+            response = io.BytesIO(b"archive")
+            response.headers = Message()
+            response.headers["Content-Type"] = "application/zip"
+            return response
+
+    def offline(handler):
+        assert handler.redirect_request(None, None, 302, "", {}, "https://other.invalid") is None
+        return LocalOrigin()
+
+    checked = []
+    monkeypatch.setenv("MODELS_UPLOAD_KEY", "test-only")
+    monkeypatch.setattr(pv.urllib.request, "build_opener", offline)
+    monkeypatch.setattr(pv, "unpack", lambda path, digest, root: checked.append((path.read_bytes(), digest, root)))
+    pv.package(tmp_path, HASH)
+    assert checked == [(b"archive", HASH, tmp_path)]
+
+
 def test_delayed_eagle_absence_is_one_probe(monkeypatch):
     requests = []
     def missing(url):
