@@ -89,6 +89,24 @@ def test_capture_and_reporting_without_network(tmp_path, monkeypatch):
         verify.verify(T, T+verify.DAY)
 
 
+def test_airport_retry_discards_truncated_body(monkeypatch):
+    from http.client import IncompleteRead
+
+    class Truncated(io.BytesIO):
+        def read(self):
+            raise IncompleteRead(b"station,valid,tmpf,dwpf,sknt\nDAL,2026-12-15 00:00,99,65,5\n", 718)
+
+    good = io.BytesIO(b"station,valid,tmpf,dwpf,sknt\nDAL,2026-12-15 00:00,50,28,4\n")
+    monkeypatch.setattr(verify.time, "sleep", lambda _: None)
+    with patch.object(verify.urllib.request, "urlopen", side_effect=[Truncated(), good]) as fetch:
+        obs = verify.airports(["KDAL"], T, T + verify.DAY)
+        assert fetch.call_count == 2 and fetch.call_args_list[0] == fetch.call_args_list[1]
+        assert list(obs) == [("KDAL", T)] and obs["KDAL", T]["t"] == 50
+    with patch.object(verify.urllib.request, "urlopen", side_effect=[Truncated() for _ in range(3)]) as fetch:
+        assert verify.airports(["KDAL"], T, T + verify.DAY) == {}
+        assert fetch.call_count == 3
+
+
 def test_airport_matching_interval_and_missing():
     text = ("station,valid,tmpf,dwpf,sknt\nDFW,2026-12-14 23:40,63,M,12\n"
             "DFW,2026-12-14 23:53,65,62,10\nDAL,2026-12-15 00:05,M,M,0\n")

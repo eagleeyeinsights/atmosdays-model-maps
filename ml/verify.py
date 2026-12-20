@@ -2,6 +2,7 @@
 import argparse
 import csv
 import datetime as dt
+from http.client import IncompleteRead
 import io
 import json
 import math
@@ -73,7 +74,7 @@ def airports(sites, begin, end):
                 if exc.code == 429:
                     retry = exc.headers.get("Retry-After", "")
                     time.sleep(int(retry) if retry.isdigit() and int(retry) <= 300 else 60)
-            except (OSError, ValueError):
+            except (OSError, ValueError, IncompleteRead):
                 pass
         else:
             print("::warning::Airport observation batch unavailable")
