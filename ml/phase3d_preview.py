@@ -22,7 +22,12 @@ def package(root, expected):
         raise ValueError("invalid preview digest")
     # Refuse redirects. Never forward the uploader's authorization to another host.
     url = "https://atmosdays.eagleeyeinsightsllc.com" + issued.ROOT + "phase3d/" + expected + ".zip"
-    request = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["MODELS_UPLOAD_KEY"]})
+    # Identify this job just like the existing publisher. The origin rejects anonymous urllib clients.
+    from render_models import UA
+    request = urllib.request.Request(url, headers={
+        "Authorization": "Bearer " + os.environ["MODELS_UPLOAD_KEY"],
+        "User-Agent": UA, "Accept": "application/zip",
+    })
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args):
             return None
