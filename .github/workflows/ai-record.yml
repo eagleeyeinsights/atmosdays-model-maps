@@ -1,11 +1,7 @@
 name: AtmosDays AI - each model's recent record on the map
 
-# For the stage 3B trees (ml/mix3b.py): how far off each forecast model has run lately at every spot of
-# the map, against NOAA's hourly surface analysis (ml/record.py). Each day the 00Z run of two days ago
-# has had its first 48 hours analysed: this reads that run's five forecasts and the analysis on the whole
-# grid, saves its part, and adds the last ten parts up into the record that tomorrow's map runs read.
-# A day that is skipped is caught up by the next run (the first run back-fills the last 30 days).
-# Everything is public NOAA and ECMWF open data; the files sit in the `ai-record` release.
+# How this works is described in the private atmosdays-ai repository (JOBS.md).
+# It runs here because GitHub's minutes are free for public repositories.
 on:
   schedule:
     - cron: '40 9 * * *'    # the analysis of the hour that ended at 00Z is posted by about 07Z
@@ -36,6 +32,15 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # The AtmosDays AI code is in a private repository. This reads it with a read-only key
+      # (the AI_CODE_KEY secret). Nothing here runs on pull requests, so forks never get the key.
+      - name: Get the private AtmosDays AI code
+        uses: actions/checkout@v5
+        with:
+          repository: eagleeyeinsights/atmosdays-ai
+          ssh-key: ${{ secrets.AI_CODE_KEY }}
+          path: ml
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
@@ -45,7 +50,7 @@ jobs:
       - name: Get the place-learning trees and the airports
         run: |
           mkdir -p ml-models record
-          gh release view ai-record -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create ai-record -R "$GITHUB_REPOSITORY" --title "AtmosDays AI: each model's recent record" --notes "How far off each forecast model has run over the last 30 days at every 0.1 degree spot of the lower 48, against NOAA's URMA surface analysis (ml/record.py). Public NOAA and ECMWF open data. Contains ECMWF AIFS and IFS data, © ECMWF, CC BY 4.0."
+          gh release view ai-record -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create ai-record -R "$GITHUB_REPOSITORY" --title "AtmosDays AI: each model's recent record" --notes "How far off each forecast model has run over the last 30 days at every 0.1 degree spot of the lower 48, against NOAA's URMA surface analysis. Public NOAA and ECMWF open data. Contains ECMWF AIFS and IFS data, © ECMWF, CC BY 4.0."
           gh release download ml-data -R "$GITHUB_REPOSITORY" -D ml-models --clobber -p 'local-v1.native.json.enc' -p 'mix-v1.native.json.enc'
           gh release download ml-data -R "$GITHUB_REPOSITORY" -D record --clobber -p 'stations.json'
           [ -n "$MODELS_UPLOAD_KEY" ] || { echo "no upload key here: nothing made"; exit 0; }

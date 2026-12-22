@@ -3,3 +3,5 @@ __pycache__/
 data/
 model/
 verification-report.json
+# The private AtmosDays AI code (atmosdays-ai) is checked out here. Never add it.
+/ml/

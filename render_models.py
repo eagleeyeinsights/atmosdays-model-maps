@@ -3261,17 +3261,24 @@ MODELS = {
                            "until they stop. For the full set pick RRFS or HRRR."}
        for k, name in (("arw", "HRW ARW"), ("arw2", "HRW ARW2"), ("fv3", "HRW FV3"))},
 }
-# AtmosDays AI (ml/mix_grid.py): the mix of the corrected GFS, ECMWF's AI model and NOAA's
-# blend. A Weather+ model: the website shows it only to Weather+ members.
-from ml import mix_grid  # noqa: E402
+# AtmosDays AI: a Weather+ model, so the website shows it only to Weather+ members. Its code is in
+# the private atmosdays-ai repository, which the workflow checks out into ml/ for the AI jobs only.
+# Every other map draws without it.
+try:
+    from ml import mix_grid  # noqa: E402
+except ModuleNotFoundError as e:
+    if e.name not in ("ml", "ml.mix_grid"):  # the AI code is here, but something it needs isn't
+        raise
+    mix_grid = None
 
-MODELS["atmosai"] = {"name": "AtmosDays AI", "latest": mix_grid.latest, "fields": mix_grid.fields, "draw": mix_grid.draw,
-                     "area": "conus", "hours": mix_grid.RUN_HOURS, "maps": mix_grid.MAPS, "points": True,
-                     "points_hours": mix_grid.HOURS,  # the spot numbers stay 6-hourly; hours 1-48 add hourly storm maps
-                     "points_writer": mix_grid.points_bytes, "points_spec": mix_grid.GRID, "points_name": "mix",
-                     "plan": "weatherplus", "credit": mix_grid.CREDIT, "note": mix_grid.NOTE,
-                     # shown on the rain maps' hours past the storm detail (website and app read this from the list)
-                     "outlook": {"after": mix_grid.DETAIL_THROUGH, "fields": ["rain6", "qpf"], "note": mix_grid.OUTLOOK_NOTE}}
+if mix_grid:
+    MODELS["atmosai"] = {"name": "AtmosDays AI", "latest": mix_grid.latest, "fields": mix_grid.fields, "draw": mix_grid.draw,
+                         "area": "conus", "hours": mix_grid.RUN_HOURS, "maps": mix_grid.MAPS, "points": True,
+                         "points_hours": mix_grid.HOURS,  # the spot numbers stay 6-hourly; hours 1-48 add hourly storm maps
+                         "points_writer": mix_grid.points_bytes, "points_spec": mix_grid.GRID, "points_name": "mix",
+                         "plan": "weatherplus", "credit": mix_grid.CREDIT, "note": mix_grid.NOTE,
+                         # shown on the rain maps' hours past the storm detail (website and app read this from the list)
+                         "outlook": {"after": mix_grid.DETAIL_THROUGH, "fields": ["rain6", "qpf"], "note": mix_grid.OUTLOOK_NOTE}}
 for _spec in MODELS.values():
     _spec["maps"] = ordered(_spec["maps"])
 
@@ -3320,8 +3327,9 @@ extend_maps("cfsv2", ["rh2", "tempw", "dew", "deww", "sky", "pwat"],
             "CFSv2 member 01 monthly averages. Humidity and dew point are estimated from monthly means. "
             "Barbs show the mean wind vector. No hourly rain or storm forecasts.")
 AI_GUIDANCE = UPPER + ["upper", "h500", "h700", "pwat", "tempw", "tempwp", "deww", "mslp", "rh2"]
-extend_maps("atmosai", AI_GUIDANCE + ["rain3", "rain9", "rain12", "rain24", "rain48", "rain120"],
-            mix_grid.NOTE)
+if mix_grid:
+    extend_maps("atmosai", AI_GUIDANCE + ["rain3", "rain9", "rain12", "rain24", "rain48", "rain120"],
+                mix_grid.NOTE)
 
 # AtmosDays AI runs only when asked for by name (its own group in the workflow).
 DEFAULT_MODELS = [k for k in MODELS if k != "atmosai"]
@@ -3699,6 +3707,8 @@ def main():
     ap.add_argument("--numbers-only", action="store_true", help="add city values to current maps")
     ap.add_argument("--no-soundings", action="store_true", help="skip the click-anywhere sounding grids")
     a = ap.parse_args()
+    if mix_grid is None and "atmosai" in a.models.split(","):
+        ap.error("AtmosDays AI needs the private atmosdays-ai repository checked out into ml/")
     if a.upload:
         # A preview directory or digest by itself can never enable public predictions.
         os.environ.pop("AI_3D_GRID", None)

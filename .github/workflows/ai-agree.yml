@@ -1,9 +1,7 @@
 name: AtmosDays AI - what model agreement is worth
 
-# Counts, from the saved forecast history, how close the measured temperature, dew point and wind
-# came to the middle of the GFS, European and HRRR for each size of gap between them (ml/agree.py).
-# The website's "what the models say here" card quotes these numbers. The table (agree-v1.json in
-# the "ml-data" release) is public. Public repo: free minutes.
+# How this works is described in the private atmosdays-ai repository (JOBS.md).
+# It runs here because GitHub's minutes are free for public repositories.
 on:
   schedule:
     - cron: '23 16 * * 6'   # Saturdays
@@ -26,6 +24,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          persist-credentials: false
+      # The AtmosDays AI code is in a private repository. This reads it with a read-only key
+      # (the AI_CODE_KEY secret). Nothing here runs on pull requests, so forks never get the key.
+      - name: Get the private AtmosDays AI code
+        uses: actions/checkout@v5
+        with:
+          repository: eagleeyeinsights/atmosdays-ai
+          ssh-key: ${{ secrets.AI_CODE_KEY }}
+          path: ml
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
