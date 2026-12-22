@@ -1,9 +1,7 @@
 name: AtmosDays AI rain - train
 
-# Trains AtmosDays AI rain chance and amount (ml/rain.py) from the stage 2 history
-# in the "ml-data" release and tests it against NOAA's blend on held-back weeks and
-# on places it never learned from. The test results (rain-v1-report.json) are public;
-# the trained trees are stored encrypted, like the stage 1 mix.
+# How this works is described in the private atmosdays-ai repository (JOBS.md).
+# It runs here because GitHub's minutes are free for public repositories.
 on:
   schedule:
     - cron: '17 13 * * 4'   # Thursdays, after the weekly history top-up
@@ -27,12 +25,21 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # The AtmosDays AI code is in a private repository. This reads it with a read-only key
+      # (the AI_CODE_KEY secret). Nothing here runs on pull requests, so forks never get the key.
+      - name: Get the private AtmosDays AI code
+        uses: actions/checkout@v5
+        with:
+          repository: eagleeyeinsights/atmosdays-ai
+          ssh-key: ${{ secrets.AI_CODE_KEY }}
+          path: ml
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
           cache: pip
-          cache-dependency-path: ml/requirements.txt
-      - run: pip install -r ml/requirements.txt
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
       - name: Get the history
         run: |
           mkdir -p data model

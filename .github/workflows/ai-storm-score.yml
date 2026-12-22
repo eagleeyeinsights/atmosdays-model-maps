@@ -1,9 +1,7 @@
 name: AtmosDays AI storm detail - score
 
-# Scores the hourly AtmosDays AI rain maps of four past runs against NOAA's radar-plus-gauge
-# rainfall, next to raw HRRR: how many separate storms, how much dry ground between them, how
-# much heavy rain, how close the amounts and the placement (ml/storm_score.py). The results
-# (storm-score-report.json in the "ml-data" release) are public. Public repo: free minutes.
+# How this works is described in the private atmosdays-ai repository (JOBS.md).
+# It runs here because GitHub's minutes are free for public repositories.
 on:
   schedule:
     - cron: '41 15 * * 5'   # Fridays, after Thursday's rain training
@@ -31,6 +29,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          persist-credentials: false
+      # The AtmosDays AI code is in a private repository. This reads it with a read-only key
+      # (the AI_CODE_KEY secret). Nothing here runs on pull requests, so forks never get the key.
+      - name: Get the private AtmosDays AI code
+        uses: actions/checkout@v5
+        with:
+          repository: eagleeyeinsights/atmosdays-ai
+          ssh-key: ${{ secrets.AI_CODE_KEY }}
+          path: ml
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:

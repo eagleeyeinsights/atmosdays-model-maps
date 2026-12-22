@@ -1,17 +1,7 @@
 name: AtmosDays AI stage 2 - collect past forecasts
 
-# Collects the history AtmosDays AI needs for rain, gusts, cloud cover and pressure
-# (ml/stage2.py): what the GFS, ECMWF AIFS, NBM, ECMWF IFS and HRRR said for every
-# third 00Z run since March 2024, at the 406 airports and 1,500 other places, next
-# to what NOAA's rain and surface analyses say happened. One month file at a time,
-# saved to the "ml-data" release, so a run that stops keeps its work.
-#
-# Four runners share the months. Each starts a fresh run of itself when it runs out
-# of time and months are left. Once every month is in, a run stops in a minute; the
-# weekly schedule then only adds the newest runs.
-#
-# All public data (NOAA and ECMWF open data on AWS, no customer places). This repo
-# is public, so GitHub doesn't count the minutes.
+# How this works is described in the private atmosdays-ai repository (JOBS.md).
+# It runs here because GitHub's minutes are free for public repositories.
 on:
   schedule:
     - cron: '41 9 * * 3'
@@ -45,12 +35,21 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # The AtmosDays AI code is in a private repository. This reads it with a read-only key
+      # (the AI_CODE_KEY secret). Nothing here runs on pull requests, so forks never get the key.
+      - name: Get the private AtmosDays AI code
+        uses: actions/checkout@v5
+        with:
+          repository: eagleeyeinsights/atmosdays-ai
+          ssh-key: ${{ secrets.AI_CODE_KEY }}
+          path: ml
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
           cache: pip
-          cache-dependency-path: ml/requirements.txt
-      - run: pip install -r ml/requirements.txt
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
       - name: Collect more months
         run: |
           mkdir -p data

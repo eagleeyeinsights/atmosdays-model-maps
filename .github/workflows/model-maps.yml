@@ -56,6 +56,16 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # The AtmosDays AI code is in a private repository. This reads it with a read-only key
+      # (the AI_CODE_KEY secret). Nothing here runs on pull requests, so forks never get the key.
+      - name: Get the private AtmosDays AI code
+        if: ${{ contains(matrix.models, 'atmosai') }}
+        uses: actions/checkout@v5
+        with:
+          repository: eagleeyeinsights/atmosdays-ai
+          ssh-key: ${{ secrets.AI_CODE_KEY }}
+          path: ml
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
@@ -64,7 +74,7 @@ jobs:
       - run: pip install -r requirements.txt
       # AtmosDays AI (Weather+): its trained files sit in the ml-data release encrypted with the
       # upload key (place-forecast-ml.yml). Until they exist the group stops in seconds, and it
-      # never uploads to a website version without the Weather+ lock (ml/mix_grid.py).
+      # never uploads to a website version without the Weather+ lock.
       - name: Get the AtmosDays AI model files
         if: ${{ contains(matrix.models, 'atmosai') }}
         env:
@@ -109,7 +119,7 @@ jobs:
           AI_3D_RELEASE: ${{ vars.AI_3D_RELEASE || 'off' }}
           NUMBERS: ${{ inputs.numbers_only && '--numbers-only' || '' }}
           FORCE: ${{ inputs.force && '--force' || '' }}
-          # Stage 3B (ml/mix3b_grid.py). The repository variable AI_3B switches it without a code change:
+          # The repository variable AI_3B switches it without a code change:
           # shadow (default) logs differences and keeps stage 1. Use on to publish eligible fields or off to skip.
           AI_3B: ${{ vars.AI_3B || 'shadow' }}
           AI_3B_DEWPOINT: ${{ vars.AI_3B_DEWPOINT || 'off' }}

@@ -53,10 +53,14 @@ scheduled run) and only draws when a model has a new run.
 The website's own code is private; only this map-drawing job lives here, so it
 can use GitHub's free minutes for public repositories.
 
+The AtmosDays AI code is private too, in `eagleeyeinsights/atmosdays-ai`. The AI jobs check
+it out into `ml/` with a read-only key (the `AI_CODE_KEY` secret). To work on it, clone that
+repository into `ml/` here; `ml/` is ignored, so never add it to this public repository.
+
 ECMWF and AIFS maps are drawn from ECMWF open data, licensed CC BY 4.0
 (Copyright ECMWF; based on data and products of ECMWF). NOAA data is public domain.
 Anywhere ECMWF or AIFS maps or numbers are shown (the model maps, the live
-scoreboard in `ml/`, the website and the iPhone app), a visible credit goes
+scoreboard, the website and the iPhone app), a visible credit goes
 with them: "Contains ECMWF AIFS data, © ECMWF, CC BY 4.0" (or "ECMWF data" for
 the regular ECMWF model), plus a line on the website's Sources page.
 
