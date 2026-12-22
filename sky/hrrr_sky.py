@@ -69,7 +69,17 @@ FIELDS = [
     ("tot150", "total cloud 150 km toward the sun %"),
     ("fh", "model forecast hour at the event"),
     ("az", "sun's compass bearing at the event / 2 (degrees)"),
+    # What the score uses since Dec 2026 (engine/src/skyscore.js on the site explains why):
+    ("highSky", "high cloud over the sky you can see, about 30 miles around, %"),
+    ("midSky", "middle cloud over the same area %"),
+    ("lowSky", "low cloud over the same area %"),
+    ("highSun", "high cloud 50 to 350 km toward the sun %"),
+    ("midSun", "middle cloud 50 to 350 km toward the sun %"),
+    ("lowSun", "low cloud 50 to 250 km toward the sun %"),
 ]
+# (km toward the sun, km to the right of that line, weight) for the sky you can see.
+SKY_SPOTS = [(-25, 0, 1 / 6), (0, 0, 1 / 6), (25, 0, 1 / 6)] + [(a, s, 1 / 12) for s in (-50, 50) for a in (-25, 0, 25)]
+SUN_KM = {"high": range(50, 351, 25), "mid": range(50, 351, 25), "low": range(50, 251, 25)}
 
 # GRIB index labels (".idx" lines) for the fields read each hour.
 CLOUDS = ["LCDC:low cloud layer", "MCDC:middle cloud layer", "HCDC:high cloud layer", "TCDC:entire atmosphere"]
@@ -364,13 +374,109 @@ def interp(reader, fhf, name, rain_only=False):
     return out
 
 
-def build_event(reader, kind, ymd, run):
+AVERAGE_RUNS = 5  # as close to the real clouds as the newest alone or 3, with far fewer hour-to-hour jumps
+
+
+def box3(v, ny, nx):
+    """Mean of each cell and its 8 neighbors (about 20 miles across), skipping missing ones."""
+    a = np.pad(v.reshape(ny, nx), 1, constant_values=np.nan)
+    good = np.isfinite(a)
+    a = np.where(good, a, 0.0)
+    s = np.zeros((ny, nx))
+    n = np.zeros((ny, nx))
+    for dy in range(3):
+        for dx in range(3):
+            s += a[dy:dy + ny, dx:dx + nx]
+            n += good[dy:dy + ny, dx:dx + nx]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(n > 0, s / n, np.nan).ravel()
+
+
+def spot_mean(v, lat, lon, az, spots, ny, nx):
+    """Weighted mean of `v` at spots (km toward the sun, km to the right of it, weight) around
+    each cell. Spots off the map are left out; missing when under half the weight is there."""
+    rad = np.radians(az)
+    kx = 111.2 * np.cos(np.radians(lat))
+    s = np.zeros(ny * nx)
+    w = np.zeros(ny * nx)
+    for along, right, wt in spots:
+        north = along * np.cos(rad) - right * np.sin(rad)
+        east = along * np.sin(rad) + right * np.cos(rad)
+        r = np.rint((lat + north / 111.2 - LAT0) / STEP).astype(int)
+        c = np.rint((lon + east / kx - LON0) / STEP).astype(int)
+        inside = (r >= 0) & (r < ny) & (c >= 0) & (c < nx)
+        x = v[np.where(inside, r * nx + c, 0)]
+        ok = inside & np.isfinite(x)
+        s += np.where(ok, x, 0) * wt
+        w += ok * wt
+    full = sum(k[2] for k in spots)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(w >= full / 2, s / w, np.nan)
+
+
+def average_runs(grids):
+    """Newest first. Each place gets the mean of the newest AVERAGE_RUNS grids that score it, so
+    one run nudging a cloud edge a few miles can't swing its number. Forecast hour and bearing
+    come from the newest."""
+    names = [f[0] for f in FIELDS]
+    fh, az = names.index("fh"), names.index("az")
+    total = np.zeros(grids[0].shape)
+    count = np.zeros(grids[0].shape)
+    used = np.zeros(grids[0].shape[:2], int)
+    lead = np.full(grids[0].shape[:2] + (2,), MISSING, dtype=np.uint8)
+    for g in grids:
+        take = (g[..., fh] != MISSING) & (used < AVERAGE_RUNS)
+        lead[take & (used == 0)] = g[take & (used == 0)][:, [fh, az]]
+        good = take[..., None] & (g != MISSING)
+        total += np.where(good, g, 0)
+        count += good
+        used += take
+    out = np.where(count > 0, np.rint(total / np.maximum(count, 1)), MISSING).astype(np.uint8)
+    out[..., fh], out[..., az] = lead[..., 0], lead[..., 1]
+    return out
+
+
+def build_latest(reader_for, kind, ymd, run, runs):
+    """One event's grid from the newest runs. `run` is the newest that covers the whole country,
+    so it had to start before Maine's sunset, hours too old for Texas. Newer runs fill in wherever
+    they start 1.5 hours or more before the place's own sunset, and each place then gets the
+    average of its newest AVERAGE_RUNS runs."""
+    base, meta = build_event(reader_for(run), kind, ymd, run)
+    if run.model != "HRRR" or not meta["last"]:
+        meta["runs"] = [meta["run"]]
+        return base, meta
+    last = dt.datetime.strptime(meta["last"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=dt.timezone.utc)
+    hour = dt.timedelta(hours=1)
+    # Runs that reach the last sunset of the event (short runs stop before a later day's).
+    able = sorted((r for r in runs if r.model == "HRRR" and r.time + 1.5 * hour <= last <= r.time + r.hours * hour),
+                  key=lambda r: r.time, reverse=True)
+    newer = [r for r in able if r.time > run.time]
+    older = [r for r in able if r.time < run.time][: AVERAGE_RUNS - 1]
+    grids, used = [], []
+    for r in newer + [run] + older:
+        try:
+            # An hour and a half: the spots toward a sunrise, where the sun is up first, need clouds too.
+            g = base if r is run else build_event(reader_for(r), kind, ymd, r, lead=1.5)[0]
+        except MissingFile as e:
+            print(f"  {kind} {ymd}: left out HRRR {r.time:%Y%m%d%H}, NOAA has no {e.url} (404)")
+            continue
+        grids.append(g)
+        used.append(r)
+    meta["run"] = used[0].time.strftime("%Y-%m-%dT%H:00Z")
+    meta["runs"] = [r.time.strftime("%Y-%m-%dT%H:00Z") for r in used]
+    meta["averaged"] = AVERAGE_RUNS
+    return average_runs(grids), meta
+
+
+def build_event(reader, kind, ymd, run, lead=1.0):
+    """One event's grid from one run, for the places whose event is `lead` hours or more into it."""
     glat, glon = target_grid()
     ny, nx = len(glat), len(glon)
     LA, LO = np.meshgrid(glat, glon, indexing="ij")
     t, az = sun_events(LA.ravel(), LO.ravel(), ymd, rising=(kind == "sunrise"))
     fhf = (t - run.timestamp()) / 3600
     hours = run.hours
+    scored = (fhf >= lead) & (fhf <= hours - 1e-6)
     fhf = np.where((fhf >= 1) & (fhf <= hours - 1e-6), fhf, np.nan)
     cols = {}
     for name in ("high", "mid", "low", "total", "vis", "rh"):
@@ -394,16 +500,20 @@ def build_event(reader, kind, ymd, run):
         for src, dst in (("low", f"low{km}"), ("total", f"tot{km}")):
             v = cols[src][j]
             cols[dst] = np.where(inside, v, np.nan)
+    for src in ("high", "mid", "low"):
+        v = box3(cols[src], ny, nx)
+        cols[f"{src}Sky"] = spot_mean(v, lat, lon, az, SKY_SPOTS, ny, nx)
+        cols[f"{src}Sun"] = spot_mean(v, lat, lon, az, [(km, 0, 1) for km in SUN_KM[src]], ny, nx)
     cols["vis"] = np.minimum(cols["vis"], 25) * 10
     cols["fh"] = np.rint(fhf)
     cols["az"] = az / 2
     out = np.full((ny * nx, len(FIELDS)), MISSING, dtype=np.uint8)
-    valid = np.isfinite(fhf)
+    valid = scored & np.isfinite(cols["total"])
     for i, (name, _) in enumerate(FIELDS):
         v = cols[name]
         ok = valid & np.isfinite(v)
         out[ok, i] = np.clip(np.rint(v[ok]), 0, 250).astype(np.uint8)
-    tv = t[np.isfinite(fhf)]
+    tv = t[valid]
     meta = {
         "kind": kind, "date": ymd, "model": run.model, "run": run.time.strftime("%Y-%m-%dT%H:00Z"),
         "source": "NOAA HRRR 3 km (s3://noaa-hrrr-bdp-pds), averaged to 0.1 degree" if run.model == "HRRR"
@@ -518,9 +628,8 @@ def main():
     done, skipped = 0, []
     for kind, ymd, run in events:
         t1 = time.time()
-        reader = readers.setdefault((run.model, run.time), Reader(run))
         try:
-            grid, meta = build_event(reader, kind, ymd, run)
+            grid, meta = build_latest(lambda r: readers.setdefault((r.model, r.time), Reader(r)), kind, ymd, run, runs)
         except MissingFile as e:
             # NOAA sometimes leaves one hour out of a run. Skip this event: the site keeps its last
             # complete forecast for it (nothing is uploaded), and the other events still go up.
@@ -532,7 +641,7 @@ def main():
         body = grid.tobytes()
         meta["file"] = f"sky/{kind}-{slot}-{grid_version(run)}.bin"
         meta["bytes"] = len(body)
-        print(f"{kind} {ymd} from {run.model} {meta['run']}: {meta['cells']} cells, {meta['first']} to {meta['last']}, "
+        print(f"{kind} {ymd} from {run.model} {' + '.join(meta['runs'])}: {meta['cells']} cells, {meta['first']} to {meta['last']}, "
               f"{len(body) / 1e6:.1f} MB, {time.time() - t1:.0f}s")
         for name, lat, lon in CHECKS:
             r = int(round((lat - LAT0) / STEP))
