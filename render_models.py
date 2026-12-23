@@ -115,7 +115,7 @@ LEGENDS = {
     "radar": {"label": "Computer radar (what the model expects radar to show)", "unit": "dBZ", "steps": True, "stops": [
         [5, "#9be7f5"], [10, "#3fb7ee"], [15, "#2b6fe0"], [20, "#36d33a"], [25, "#20a72b"], [30, "#147a1d"],
         [35, "#f5ea2c"], [40, "#e7b81b"], [45, "#f58a12"], [50, "#e8221b"], [55, "#c01414"], [60, "#9b0c0c"],
-        [65, "#f02df0"], [70, "#9a4fd0"]], "note": "AtmosDays AI uses green through red for rain, blue for snow, purple for sleet, pink for freezing rain and gray for unknown type. HRRR and RRFS combine sleet and freezing rain in pink."},
+        [65, "#f02df0"], [70, "#9a4fd0"]], "note": "Rain is green through red, snow blue, sleet and freezing rain pink. AtmosDays AI shows sleet in purple and unknown types in gray."},
     "rain1": {"label": "Rain and melted snow, 1 hour", "unit": "in", "stops": [
         [0.01, "#bdf0b5"], [0.05, "#4cc94c"], [0.1, "#1e9e2a"], [0.25, "#f2e33b"], [0.5, "#f39c1f"],
         [0.75, "#e2321e"], [1.0, "#b0157f"], [2.0, "#7a2fbf"]], "note": "Lines: sea-level pressure, mb"},
@@ -411,11 +411,35 @@ class PointArea:
 
 _areas = {}
 
+# Sharp pictures for zooming in: the storm models' main maps again at 1.5 times the
+# width (2400 pixels, about 2.2 km each at 40°N), so NOAA's whole 3 km grid shows. The
+# standard pictures are a bit coarser than that grid. While a thread is inside sharp(),
+# area(), smooth(), pressure_centers() and picture() all work at the bigger size, so the
+# same drawing code makes the same map with the same look.
+SHARP = 1.5
+_sharp = threading.local()
+
+
+def scale():
+    return getattr(_sharp, "scale", 1)
+
+
+class sharp_size:
+    """with sharp_size(): draw at the sharp size, reading only the fields those maps need."""
+
+    def __enter__(self):
+        _sharp.scale = SHARP
+
+    def __exit__(self, *_):
+        _sharp.scale = 1
+
 
 def area(name):
-    if name not in _areas:
-        _areas[name] = Area(*AREAS[name])
-    return _areas[name]
+    k = scale()
+    if (name, k) not in _areas:
+        bbox, width = AREAS[name]
+        _areas[name, k] = Area(bbox, round(width * k))
+    return _areas[name, k]
 
 
 class Grid:
@@ -558,6 +582,15 @@ def polite(url):
 
 
 def get(url, headers=None, tries=6):
+    kept = getattr(_sharp, "kept", None)
+    if kept is not None and not headers and url.endswith(".idx"):
+        if url not in kept:
+            kept[url] = download(url, headers, tries)
+        return kept[url]
+    return download(url, headers, tries)
+
+
+def download(url, headers=None, tries=6):
     for i in range(tries):
         polite(url)
         try:
@@ -590,6 +623,10 @@ def exists(url):
 def ranges_get(url, spans, gap=1 << 20, fetch=None):
     """Fetch byte ranges, joining ones less than `gap` apart into one request
     (fewer requests keeps S3 from answering 503 Slow Down)."""
+    kept = getattr(_sharp, "kept", None)
+    if kept is not None and scale() != 1:
+        # The sharp pass reads the bytes the standard pass just downloaded.
+        return {k: kept[url, *span] for k, span in spans.items() if (url, *span) in kept}
     # The last field in a file has no end offset (""): it runs to the end of the file.
     order = sorted(spans.items(), key=lambda kv: kv[1][0])
     groups = []
@@ -604,11 +641,15 @@ def ranges_get(url, spans, gap=1 << 20, fetch=None):
         raw = (fetch or get)(url, {"Range": f"bytes={a0}-{b0}"})
         for k, a, b in parts:
             out[k] = raw[a - a0:] if b == "" else raw[a - a0:b - a0 + 1]
+            if kept is not None and k in SHARP_NEEDS:
+                kept[url, a, b] = out[k]
     return out
 
 
 def idx_spans(text, want):
     """Byte ranges from a NOAA .idx listing. want: {name: test(var, level, fcst, rest)}."""
+    if scale() != 1:
+        want = {k: v for k, v in want.items() if k in SHARP_NEEDS}
     rows = [line.split(":") for line in text.splitlines() if line.strip()]
     offs = [int(r[1]) for r in rows]
     spans = Spans()
@@ -1068,7 +1109,7 @@ def hrrr_fields(run, h):
     ar = area("conus")
     grids = {k: decode(v) for k, v in raw.items()}
     pts = None
-    if all(k in grids for k in ("u10", "v10", "u80", "v80", "gust")):
+    if scale() == 1 and all(k in grids for k in ("u10", "v10", "u80", "v80", "gust")):
         pa = PointArea(POINTS)
         at = {k: grids[k].sample(pa) for k in ("u10", "v10", "u80", "v80", "gust")}
         # Speed doesn't depend on the grid's wind direction convention, so no rotation is needed.
@@ -1081,7 +1122,7 @@ def hrrr_fields(run, h):
     skip = {"u80", "v80", "u10", "v10", "sh1u", "sh1v", *(f"{c}{p}" for c in "uv" for p in (200, 250, 300, 500, 700, 850))}
     g = {k: v.sample(ar) for k, v in grids.items() if k not in skip}
     del grids
-    before = hrrr_before(run, h)
+    before = hrrr_before(run, h) if scale() == 1 else None
     change = {}
     if before:
         if "t2" in before:
@@ -1091,7 +1132,7 @@ def hrrr_fields(run, h):
         if "mlcape" in before and "mlcape" in g:
             change["cape3h"] = g["mlcape"] - before["mlcape"]
     return {
-        "refc": g["refc"], "t2": k_to_f(g["t2"]), "gust": g["gust"] * 2.23694, "msl": g["msl"] / 100,
+        "refc": g["refc"], "t2": k_to_f(g["t2"]), "gust": g["gust"] * 2.23694 if "gust" in g else None, "msl": g["msl"] / 100,
         "tp1": g["tp1"] / 25.4 if "tp1" in g else None, "uh": g.get("uh"),
         "d2": k_to_f(g["d2"]) if "d2" in g else None, "cape": g.get("cape"),
         "qpf": g["tpt"] / 25.4 if "tpt" in g else None,
@@ -1384,7 +1425,7 @@ def rrfs_fields(run, h):
     # meso_fields wants the 0-6 km shear components in m/s, as HRRR gives them.
     if "shu" in winds:
         g["shu"], g["shv"] = winds["shu"][0] / KT, winds["shu"][1] / KT
-    before = rrfs_before(run, h)
+    before = rrfs_before(run, h) if scale() == 1 else None
     change = {}
     if before:
         if "t2" in before:
@@ -2068,6 +2109,7 @@ def pressure_centers(msl, n_px=90):
     from scipy.ndimage import maximum_filter, minimum_filter, uniform_filter
     if msl is None or not np.isfinite(msl).any():
         return []
+    n_px = round(n_px * scale())
     a = np.where(np.isfinite(msl), msl, np.nanmean(msl))
     size = 2 * n_px + 1
     around = uniform_filter(a, size=size, mode="nearest")
@@ -2076,6 +2118,7 @@ def pressure_centers(msl, n_px=90):
     ok = uniform_filter((~np.isfinite(msl)).astype(np.float32), size=41, mode="nearest") < 1e-6
     out = []
     edge = 20  # labels right at the picture's edge get cut off
+    edge = round(edge * scale())
     for kind, peak, color, test in (("H", maximum_filter(a, size=size, mode="nearest"), "#1d4ed8", lambda v, m: v - m >= 2),
                                     ("L", minimum_filter(a, size=size, mode="nearest"), "#dc2626", lambda v, m: m - v >= 2)):
         ys, xs = np.nonzero((a == peak) & ok)
@@ -2097,16 +2140,25 @@ def picture(ar, fill_rgba, contours=None, sharp=False, barbs=None, centers=None)
     """RGBA image with optional contour lines [(field, levels, color, width, labels, dashed)],
     wind barbs (u_kt, v_kt, spacing_px, color) and H/L pressure centers [(x, y, letter, value, color)]."""
     width, height = ar.width, ar.height
+    k = scale()
     if not contours and barbs is None and not centers and fill_rgba is not None and fill_rgba.shape[:2] == (height, width):
-        # No lines to draw: skip matplotlib (much faster, same picture).
+        # No lines to draw: skip matplotlib (much faster, same picture). Maps with a few flat
+        # colors (radar, storm rotation, hail) are saved exactly: that keeps their edges crisp,
+        # and they come out smaller than with quality 80. The rest use quality 80.
         out = io.BytesIO()
-        Image.fromarray(fill_rgba, "RGBA").save(out, format="WEBP", quality=80, method=4)
+        img = Image.fromarray(fill_rgba, "RGBA")
+        if sharp:
+            img.save(out, format="WEBP", lossless=True, method=4)
+        else:
+            img.save(out, format="WEBP", quality=80, method=4)
         return out.getvalue()
     if fill_rgba is None and not contours and barbs is None and not centers:
         # No data for this map and hour (not the same as data showing nothing, like
         # no snow anywhere): no picture, so that hour is left out of this map.
         return NO_PICTURE
-    fig = Figure(figsize=(width / 100, height / 100), dpi=100)
+    # A sharp picture has more dots per inch, so its lines, labels and barbs keep the same look.
+    dpi = 100 * k
+    fig = Figure(figsize=(width / dpi, height / dpi), dpi=dpi)
     FigureCanvasAgg(fig)
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_axis_off()
@@ -2130,7 +2182,7 @@ def picture(ar, fill_rgba, contours=None, sharp=False, barbs=None, centers=None)
             import matplotlib.patheffects as pe
             for t in texts or []:
                 tx, ty = t.get_position()
-                if any(abs(tx - cx) < 30 and -14 < ty - cy < 36 for cx, cy, *_ in centers or []):
+                if any(abs(tx - cx) < 30 * k and -14 * k < ty - cy < 36 * k for cx, cy, *_ in centers or []):
                     t.remove()
                 else:
                     t.set_fontweight("bold")
@@ -2138,6 +2190,7 @@ def picture(ar, fill_rgba, contours=None, sharp=False, barbs=None, centers=None)
     import matplotlib.patheffects as pe
     if barbs is not None:
         bu, bv, step, color, *bold = barbs
+        step = round(step * k)
         o = step // 2
         bu, bv = bu[o::step, o::step], bv[o::step, o::step]
         bx, by = np.meshgrid(xs[o::step], ys[o::step])
@@ -2157,9 +2210,9 @@ def picture(ar, fill_rgba, contours=None, sharp=False, barbs=None, centers=None)
     halo = [pe.withStroke(linewidth=2.5, foreground="white")]
     for x, y, letter, value, color in centers or []:
         ax.text(x, y, letter, color=color, fontsize=22, fontweight="bold", ha="center", va="center", path_effects=halo)
-        ax.text(x, y + 21, value, color=color, fontsize=11, fontweight="bold", ha="center", va="center", path_effects=halo)
+        ax.text(x, y + 21 * k, value, color=color, fontsize=11, fontweight="bold", ha="center", va="center", path_effects=halo)
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", transparent=True, dpi=100)
+    fig.savefig(buf, format="png", transparent=True, dpi=dpi)
     buf.seek(0)
     img = Image.open(buf).convert("RGBA")
     out = io.BytesIO()
@@ -2170,6 +2223,7 @@ def picture(ar, fill_rgba, contours=None, sharp=False, barbs=None, centers=None)
 def smooth(a, n=2):
     """A light box blur so contour lines come out smooth (blank areas stay blank)."""
     from scipy.ndimage import uniform_filter
+    n = round(n * scale())
     ok = np.isfinite(a)
     if ok.all():
         return uniform_filter(a, size=2 * n + 1, mode="nearest")
@@ -2515,6 +2569,49 @@ def draw_hrrr(f, h):
         **{k: picture(ar, fill(v, k)) for k, v in (f.get("meso") or {}).items()},
         **draw_hrrr_extra(ar, f),
     }
+
+
+# The storm models' maps that also get a sharp picture, and the fields they are drawn from.
+SHARP_MODELS = ("hrrr", "hrrr18", "rrfs")
+SHARP_MAPS = ["ptype", "radar", "rain1", "precip", "rain24", "qpf", "snow", "temp", "dew", "cape", "mlcape", "stp"]
+SHARP_NEEDS = {"refc", "t2", "d2", "msl", "tp1", "tpt", "snow", "cape", "mlcape", "mlcin", "srh1", "shu", "shv", "lcl",
+               "z500", "z1000", "crain", "csnow", "cicep", "cfrzr"}
+SHARP_RAIN = ("precip", "rain24")  # drawn from the run totals once every hour is in
+
+
+def draw_sharp(f):
+    """The sharp pictures of one hour (call inside sharp_size())."""
+    ar = area("conus")
+    meso = f.get("meso") or {}
+    return {
+        "ptype": ptype_pic(ar, f.get("ptype"), f.get("tp1"), f.get("msl"), f.get("thick"), n=6, every=2),
+        "radar": radar_pic(ar, f["refc"], f.get("ptype")),
+        "rain1": rain_pic(ar, f.get("tp1"), "rain1", f.get("msl"), 14),
+        "qpf": picture(ar, fill(f.get("qpf"), "qpf")),
+        "snow": picture(ar, fill(f.get("snow"), "snow")),
+        "temp": temp_pic(ar, f["t2"]),
+        "dew": picture(ar, fill(f.get("d2"), "dew")),
+        "cape": picture(ar, fill(f.get("cape"), "cape")),
+        "mlcape": picture(ar, fill(meso.get("mlcape"), "mlcape")),
+        "stp": picture(ar, fill(meso.get("stp"), "stp")),
+    }
+
+
+SHARP_PACK = 24_000_000  # bytes in one packed file, about 12 hours of maps
+
+
+def pack_sharp(pics):
+    """Put one run's sharp pictures {(field, hour): webp} into a few big files, a map's hours
+    side by side, so a run is a handful of uploads instead of hundreds. Returns the files and
+    where each picture sits: {field: {hour: [file, offset, length]}}. The website reads one
+    picture with a small ranged read."""
+    files, frames = [bytearray()], {}
+    for (field, h), data in sorted(pics.items(), key=lambda kv: (SHARP_MAPS.index(kv[0][0]), kv[0][1])):
+        if len(files[-1]) and len(files[-1]) + len(data) > SHARP_PACK:
+            files.append(bytearray())
+        frames.setdefault(field, {})[str(h)] = [len(files) - 1, len(files[-1]), len(data)]
+        files[-1] += data
+    return [bytes(f) for f in files if f], frames
 
 
 def draw_hrrr_extra(ar, f):
@@ -2918,14 +3015,15 @@ GLOBAL_FULL = FIELDS + ["ptype", "dew", "cape", "qpf", "snow", "gust", "wind100"
 # The list is grouped (the website and app show the groups as sections of the map menu).
 MAP_GROUPS = [
     ("Rain and snow", ["ptype", "radar", "rain1", "rain3", "precip", "rain6", "rain9", "rain12", "rain24", "rain48", "rain120",
-                       "qpf", "snow", "snow6", "ice6", "pop6", "tstm", "sky", "pwat"]),
-    ("Surface", ["temp", "tempw", "tempwp", "feels", "rh2", "dew", "deww", "wind", "gust", "wind80", "wind100", "mslp",
-                 "t3h", "td3h", "smoke"]),
-    ("Storms", ["cape", "mlcape", "cin", "cape3h", "shear", "shear6", "shear1", "srh1", "lapse", "stp", "scp", "uh", "hail",
-                "ltng"]),
-    ("Upper air", ["upper", "jet250", "h200", "h300", "jet300", "h500w", "h500", "t500", "h700w", "h700", "t700", "h850w",
-                   "h850"]),
-    ("Anomalies", ["z500a", "t850a"]),
+                       "qpf", "snow", "snow6", "ice6", "pop6", "tstm"]),
+    ("Surface", ["temp", "tempw", "tempwp", "feels", "t3h", "mslp", "smoke"]),
+    ("Thermodynamics", ["cape", "mlcape", "cin", "cape3h", "lapse", "h850", "t700", "t500"]),
+    ("Moisture", ["dew", "deww", "td3h", "rh2", "pwat", "h700", "sky"]),
+    ("Kinematics (wind and lift)", ["wind", "gust", "wind80", "wind100", "h850w", "h700w", "h500"]),
+    ("Shear and helicity", ["shear", "shear6", "shear1", "srh1", "uh"]),
+    ("Jet stream and upper air", ["upper", "jet250", "h200", "h300", "jet300", "h500w"]),
+    ("Severe storms", ["stp", "scp", "hail", "ltng"]),
+    ("Compared with normal", ["z500a", "t850a"]),
     ("Chances", ["trange", "stormnear", "storms40", "rotation", "heavy", "rain24half", "rain24one", "freeze", "pfrzra", "wind25",
                  "wind34", "fog", "spread500"]),
 ]
@@ -3520,7 +3618,66 @@ def atmosai_map_fields(run, h, ar, f, pics):
     return out
 
 
-def render_model(model, run, hours, out_dir, upload, points=None, field_hours=None, radar_grids=None, storms=None):
+class SharpRun:
+    """Collects the sharp pictures of one storm-model run while its hours are drawn. A sharp
+    picture that fails is left out: the website and app keep showing the standard one."""
+
+    def __init__(self, spec, run):
+        self.spec, self.run = spec, run
+        self.pics, self.totals, self.pressure = {}, {}, {}
+        self.lock = threading.Lock()
+
+    def hour(self, h):
+        try:
+            with sharp_size():
+                f = self.spec["fields"](self.run, h)
+                pics = draw_sharp(f)
+                ar = area("conus")
+            with self.lock:
+                self.pics.update({(k, h): v for k, v in pics.items() if v})
+                if f.get("qpf") is not None or h == 0:
+                    self.totals[h] = (f["qpf"] if h else np.zeros((ar.height, ar.width))).astype(np.float32)
+                if f.get("msl") is not None:
+                    self.pressure[h] = f["msl"].astype(np.float32)
+        except Exception as e:  # noqa: BLE001
+            print(f"  +{h}h sharp maps skipped: {e!r}", flush=True)
+
+    def rain(self, job):
+        k, h = job
+        before = self.totals.get(h - RAIN_WINDOWS[k])
+        if before is None:
+            return
+        with sharp_size():
+            ar = area("conus")
+            amount = np.clip(self.totals[h] - before, 0, None)
+            pic = rain_pic(ar, amount, "precip", self.pressure.get(h), 16) if k == "precip" else picture(ar, colorize(amount, k))
+        with self.lock:
+            self.pics[k, h] = pic
+
+    def finish(self, model, out_dir, upload, shown):
+        """Draws the rain windows, packs and uploads. Returns the manifest's "hd" entry."""
+        with cf.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(self.rain, [(k, h) for k in SHARP_RAIN for h in sorted(self.totals)]))
+        pics = {(k, h): v for (k, h), v in self.pics.items() if h in shown.get(k, ())}
+        if not pics:
+            return None
+        files, frames = pack_sharp(pics)
+        keys = [f"{model}/{self.run}/hd/{i:03d}.bin" for i in range(len(files))]
+        for key, data in zip(keys, files):
+            if out_dir:
+                p = os.path.join(out_dir, key)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "wb") as fh:
+                    fh.write(data)
+            if upload:
+                send("PUT", f"/weather/models/upload/{key}", data, "application/octet-stream")
+        with sharp_size():
+            ar = area("conus")
+        print(f"{model}: {len(pics)} sharp maps in {len(files)} files ({sum(map(len, files)) / 1e6:.0f} MB)", flush=True)
+        return {"size": [ar.width, ar.height], "files": keys, "frames": frames}
+
+
+def render_model(model, run, hours, out_dir, upload, points=None, field_hours=None, radar_grids=None, storms=None, sharp=None):
     """Draws and uploads every hour. field_hours collects, per map, the hours that have a
     picture: a map with nothing to show for an hour (rain totals at hour 0, a field a
     file lacks) gets no picture, so the website and app skip that hour instead of
@@ -3552,6 +3709,17 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
                 send("PUT", f"/weather/models/upload/{key}", data, "image/webp")
 
     def one(h):
+        # Keeps this hour's downloaded fields so the sharp maps don't fetch them again.
+        _sharp.kept = {} if sharp else None
+        try:
+            draw_hour(h)
+            if sharp:
+                sharp.hour(h)
+        finally:
+            _sharp.kept = None
+        return h
+
+    def draw_hour(h):
         f = spec["fields"](run, h)
         if points is not None and f.get("pts") is not None:
             points[h] = f["pts"]
@@ -3615,7 +3783,6 @@ def render_model(model, run, hours, out_dir, upload, points=None, field_hours=No
                     radar_grids[h] = projection
             except Exception as e:  # noqa: BLE001
                 print(f"  {key}: using radar overview ({e!r})", flush=True)
-        return h
 
     done = []
     # ECMWF precipitation needs the hour before, so its hours go in order per worker.
@@ -3762,7 +3929,14 @@ def main():
             field_hours = {}
             radar_grids = {}
             storms = {} if model == "atmosai" and run[-2:] in ("00", "12") else None
-            done = render_model(model, run, hours, a.out, a.upload, points, field_hours, radar_grids, storms)
+            sharp = SharpRun(spec, run) if model in SHARP_MODELS else None
+            done = render_model(model, run, hours, a.out, a.upload, points, field_hours, radar_grids, storms, sharp)
+            hd = None
+            if sharp:
+                try:
+                    hd = sharp.finish(model, a.out, a.upload, field_hours)
+                except Exception as e:  # noqa: BLE001  the standard maps still go up without them
+                    print(f"{model}: sharp maps not saved: {e!r}", flush=True)
             print(f"{model}: {len(done)} hours in {time.time() - t0:.0f}s", flush=True)
             point_info = None
             if points:
@@ -3828,6 +4002,8 @@ def main():
                                      "bbox": list(ar), "ext": "webp", "past": past, "keep": [p["run"] for p in past]}
         if extension:
             manifest["models"][model]["extended"] = extension[0]
+        if hd:
+            manifest["models"][model]["hd"] = hd
         if radar_grids:
             grid = radar_grids[min(radar_grids)]
             manifest["models"][model]["radarGrid"] = {
