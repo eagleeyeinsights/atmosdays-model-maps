@@ -675,24 +675,30 @@ class Spans(dict):
         self.parts = {}
 
 
+# eccodes has one on/off switch for packed messages, shared by every thread. Hours are
+# drawn side by side, so without this lock one hour can switch it off while another is reading.
+PACKED_LOCK = threading.Lock()
+
+
 def unpack_parts(raw, spans):
     """Turn packed messages (several fields in one) into the one wanted field each."""
     for name, part in spans.parts.items():
         if part > 1 and name in raw:
-            eccodes.codes_grib_multi_support_on()
-            try:
-                with tempfile.TemporaryFile() as f:  # eccodes reads packed fields from a real file
-                    f.write(raw[name])
-                    f.seek(0)
-                    gid = None
-                    for _ in range(part):
-                        if gid is not None:
-                            eccodes.codes_release(gid)
-                        gid = eccodes.codes_grib_new_from_file(getattr(f, "file", f))
-                    raw[name] = eccodes.codes_get_message(gid)
-                    eccodes.codes_release(gid)
-            finally:
-                eccodes.codes_grib_multi_support_off()
+            with PACKED_LOCK:
+                eccodes.codes_grib_multi_support_on()
+                try:
+                    with tempfile.TemporaryFile() as f:  # eccodes reads packed fields from a real file
+                        f.write(raw[name])
+                        f.seek(0)
+                        gid = None
+                        for _ in range(part):
+                            if gid is not None:
+                                eccodes.codes_release(gid)
+                            gid = eccodes.codes_grib_new_from_file(getattr(f, "file", f))
+                        raw[name] = eccodes.codes_get_message(gid)
+                        eccodes.codes_release(gid)
+                finally:
+                    eccodes.codes_grib_multi_support_off()
     return raw
 
 
